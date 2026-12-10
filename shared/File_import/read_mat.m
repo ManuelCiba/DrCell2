@@ -40,8 +40,13 @@ AMPLITUDES = [];
 HDspikedata = 0;
 
 %% open file
-temp2= load(file);
-temp=temp2.temp;
+temp= load(file);
+
+% extra unpacking needed for some old files
+if isfield(temp, "temp")
+    temp=temp.temp;
+end
+
 if flag_waitbar; X=X+0.1; waitbar(X,H,'Please wait - reading data file...'); end
 
 %        % -------------load Data whit matfile (Sh_KH)
@@ -116,7 +121,7 @@ if isfield(temp,'SPIKEZ') % if spiketrain
             end
             Time='Unknown';
             Date='Unknown';
-            fileinfo='';
+            fileinfo={''};
         end
     else
         EL_NUMS=[12 13 14 15 16 17 21 22 23 24 25 26 27 28 31 32 33 34 35 36 37 38 41 42 43 44 45 46 47 48 51 52 53 54 55 56 57 58 61 62 63 64 65 66 67 68 71 72 73 74 75 76 77 78 82 83 84 85 86 87];
@@ -131,6 +136,10 @@ if isfield(temp,'SPIKEZ') % if spiketrain
     
     if flag_waitbar; X=X+0.1; waitbar(X,H,'Please wait - reading data file...'); end
     
+    % Enforce 0-padding in case negative padding was used:
+    mask = SPIKEZ.TS <= 0;
+    SPIKEZ.TS(mask) = 0; 
+
     % if no amplitude data available, init AMP with ones
     if isempty(SPIKEZ.AMP)
        SPIKEZ.AMP = zeros(size(SPIKEZ.TS)); 
