@@ -24,9 +24,16 @@ entry per style:
                        measures and delays
 * ``FeatureMapView`` — 2-D electrode-layout colormap of a feature
 
-All views render *synthetic demo data* in this skeleton.  ``set_data()``
-/ ``set_recording()`` / ``set_results()`` / ``set_overlays()`` define
-the interface that real (ported) analysis results plug into.
+Views draw whatever recording the main window holds: the synthetic
+:class:`DemoRecording` (``--demo``) or a real :class:`~drcell2.
+analysis.drcell1_io.Recording` loaded from a DrCell ``_RAW.mat`` /
+``_TS.mat`` file (round 2.1: real portation — both raw-signal views,
+the raster, the synchrony matrices and the spike-contrast diagrams run
+on real data; the electrode grid follows the recording's layout).
+``set_results()`` / ``set_overlays()`` deliver computed feature
+results; TS-only recordings draw the amplitude-stem "signal" that
+``read_mat.m`` reconstructs (lazy, :mod:`drcell2.analysis.
+drcell1_io`).
 """
 
 from __future__ import annotations
@@ -63,6 +70,32 @@ OVERLAY_PALETTE = ["#f4a300", "#9b59b6", "#e4572e", "#3aaed8",
                    "#59a14f", "#d37295", "#8d55b0", "#b8860b"]
 
 
+def _layout_of(recording):
+    """(layout, grid_shape) of a recording — demo or real."""
+    layout = getattr(recording, "layout", None)
+    if layout is not None and len(layout) == recording.n_channels:
+        shape = getattr(recording, "grid_shape", None)
+        if shape is None:
+            rows = max(r for r, _c in layout) + 1
+            cols = max(c for _r, c in layout) + 1
+            shape = (rows, cols)
+        return list(layout), tuple(shape)
+    layout = list(ELECTRODE_GRID[:recording.n_channels])
+    return layout, (8, 8)
+
+
+def _data_note(recording) -> str:
+    """Honest provenance label for plot titles."""
+    kind = getattr(recording, "kind", "demo")
+    if kind == "demo":
+        return "synthetic demo recording"
+    if kind == "raw":
+        return "real RAW recording"
+    if kind == "ts":
+        return "real TS recording (amplitude stems)"
+    return kind
+
+
 # ---------------------------------------------------------------------------
 # Synthetic demo recording
 # ---------------------------------------------------------------------------
@@ -82,6 +115,15 @@ class DemoRecording:
         self.fs = fs
         self.n_channels = n_channels
         self.duration = duration_s
+        self.kind = "demo"
+        self.path = ""
+        self.t0 = 0.0
+        self.full_duration = duration_s
+        self.filter_applied = ""
+        self.layout = list(ELECTRODE_GRID[:n_channels]) \
+            if n_channels <= len(ELECTRODE_GRID) \
+            else [(k // 8, k % 8) for k in range(n_channels)]
+        self.grid_shape = (8, 8)
         rng = np.random.default_rng(seed)
 
         t = np.arange(int(duration_s * fs)) / fs
@@ -264,61 +306,71 @@ class BaseView(QWidget):
 
 
 # ---------------------------------------------------------------------------
-# Demo-feature helpers (shared by the views and the Feature-calculation
-# run callbacks in gui/actions.py)
+# Feature computations on the *current* recording (real ports).
+#
+# These helpers power both the Feature-calculation run callbacks
+# (gui/actions.py) and the views' fallback when no stored result exists.
+# They run the ported analysis code (drcell2/analysis) on whatever
+# recording is loaded — the synthetic demo or a real _RAW/_TS file.
+# Only TSPE stays a labelled placeholder (port pending).
 # ---------------------------------------------------------------------------
 
-def demo_synchrony_matrix(recording, alg_id: str):
-    """Demo synchrony matrix on a recording.
+#: algorithm id -> (label, callable(trains, duration) -> matrix)
+def _synchrony_computers():
+    from drcell2.analysis import synchrony as _sync
 
-    Selinger CC is a real computation on the (synthetic) demo data:
-    Pearson correlation of the binary 100 ms-binned spike trains —
-    mea-drug-effect-workflow uses 0.5 s binary bins for Selinger CC;
-    the bin size will be finalised when the measure is ported properly.
-    All other measures return a seeded placeholder matrix.
-    Returns ``(matrix, is_real_computation)``.
+    computers = {
+        "selinger_cc": _sync.selinger_cc_matrix,
+        "sttc": _sync.sttc_matrix,
+    }
+    try:
+        import pyspike  # noqa: F401
+
+        def _pyspike(measure):
+            def compute(trains, duration):
+                return _sync.pyspike_matrix(trains, duration, measure)
+            return compute
+
+        computers.update({
+            "a_isi": _pyspike("isi"),
+            "a_spike": _pyspike("spike"),
+            "a_spike_sync": _pyspike("spike_sync"),
+            "ari_spike": _pyspike("ari_spike"),
+        })
+    except ImportError:
+        pass
+    return computers
+
+
+def demo_synchrony_matrix(recording, alg_id: str):
+    """Synchrony matrix of the recording's spikes for one algorithm.
+
+    Selinger CC, STTC and (when PySpike is installed) the ISI-/
+    SPIKE-distance and SPIKE-sync matrices are real ports of the
+    production implementations (mea-drug-effect-workflow / PySpike).
+    Returns ``(matrix, is_real_computation)``; algorithms whose
+    dependency is missing fall back to a seeded placeholder matrix
+    (clearly labelled by the caller).
     """
     rec = recording
-    if alg_id == "selinger_cc":
-        bins = np.arange(0, rec.duration + 0.1, 0.1)
-        m = np.stack([np.histogram(s, bins)[0] > 0 for s in rec.spikes])
-        std = m.std(axis=1)
-        keep = std > 0
-        corr = np.ones((rec.n_channels, rec.n_channels))
-        sub = m[keep]
-        if sub.shape[0] > 1:
-            c = np.corrcoef(sub)
-            corr[np.ix_(keep, keep)] = c
-        return corr, True
+    computers = _synchrony_computers()
+    if alg_id in computers:
+        try:
+            return computers[alg_id](rec.spikes, rec.duration), True
+        except Exception:
+            pass
     rng = np.random.default_rng(abs(hash(alg_id)) % (2 ** 31))
     a = rng.random((rec.n_channels, rec.n_channels))
     return (a + a.T) / 2, False
 
 
 def demo_spike_contrast(recording) -> dict:
-    """Demo spike-contrast data (variability placeholder).
+    """Spike-contrast curve — native port (Ciba et al.; see
+    ``drcell2/analysis/spikecontrast.py``)."""
+    from drcell2.analysis import spikecontrast
 
-    Real Spike-Contrast numerics (Ciba et al.) are ported in a later
-    round; this placeholder computes the CV of the binned population
-    spike count across bin sizes and marks its maximum.
-    """
-    rec = recording
-    bin_sizes_ms = np.geomspace(5.0, 2000.0, 25)
-    curve = []
-    for b in bin_sizes_ms:
-        bins = np.arange(0, rec.duration + b / 1000, b / 1000)
-        counts = np.zeros(len(bins) - 1)
-        for s in rec.spikes:
-            counts += np.histogram(s, bins)[0]
-        curve.append(counts.std() / (counts.mean() + 1e-9))
-    curve = np.array(curve)
-    b_opt = bin_sizes_ms[int(np.nanargmax(curve))]
-    bins = np.arange(0, rec.duration + b_opt / 1000, b_opt / 1000)
-    counts = np.zeros(len(bins) - 1)
-    for s in rec.spikes:
-        counts += np.histogram(s, bins)[0]
-    return {"bin_sizes_ms": bin_sizes_ms, "curve": curve,
-            "opt_bin_ms": b_opt, "rate": counts, "rate_bins": bins[:-1]}
+    return spikecontrast.spike_contrast_curve(recording.spikes,
+                                              recording.duration)
 
 
 def demo_tspe_graph(recording) -> dict:
@@ -363,6 +415,12 @@ class SignalAllView(BaseView):
         lay.addWidget(self.slider)
         return box
 
+    def set_recording(self, recording):
+        if recording is not None and hasattr(self, "slider"):
+            self.slider.setRange(
+                0, max(int(recording.duration) - 1, 0))
+        super().set_recording(recording)
+
     def _draw(self):
         rec = self.recording
         win = 1.0  # seconds
@@ -374,9 +432,12 @@ class SignalAllView(BaseView):
         show_spikes = any(
             self.results[rid].kind == "spikes"
             for rid in self.enabled_overlays if rid in self.results)
+        layout, (n_rows, n_cols) = _layout_of(rec)
         legend = []
-        for k, (r, c) in enumerate(ELECTRODE_GRID):
-            ax = self.fig.add_subplot(8, 8, r * 8 + c + 1)
+        for k in range(rec.n_channels):
+            r, c = layout[k]
+            ax = self.fig.add_subplot(n_rows, n_cols,
+                                      r * n_cols + c + 1)
             ax.plot(rec.t[i0:i1], rec.raw[k, i0:i1], lw=0.3, color=color)
             if show_spikes:
                 sp = rec.spikes[k]
@@ -518,10 +579,16 @@ class SignalRowsView(BaseView):
         show_spikes = any(
             self.results[rid].kind == "spikes"
             for rid in self.enabled_overlays if rid in self.results)
+        # adaptive decimation: ~4000 points per row keeps real
+        # recordings (10 kHz * minutes) interactive
+        n_samples = rec.raw.shape[1] if rec.raw is not None else \
+            int(rec.duration * rec.fs)
+        step = max(1, int(n_samples // 4000) or 1)
         handles = []
         for k in range(n_show):
             ax = self.fig.add_subplot(n_show, 1, k + 1)
-            ax.plot(rec.t[::10], rec.raw[k, ::10], lw=0.25, color=color)
+            ax.plot(rec.t[::step], rec.raw[k, ::step], lw=0.25,
+                    color=color)
             ax.set_xlim(0, rec.duration)
             ax.set_xticks([])
             ax.set_yticks([])
@@ -668,8 +735,9 @@ class PairwiseSynchronyView(BaseView):
             note = f"stored result: {res.label}"
         else:
             matrix, is_real = self._demo_matrix(alg_id)
-            note = "demo placeholder" + (
-                "" if is_real else " (algorithm not ported yet)")
+            note = (f"computed from {_data_note(self.recording).lower()}"
+                    if is_real else
+                    "placeholder (algorithm port pending)")
         ax = self.fig.add_subplot(111)
         im = ax.imshow(matrix, cmap="viridis", vmin=0, vmax=1,
                        interpolation="nearest")
@@ -708,7 +776,7 @@ class SpikeContrastView(BaseView):
             data, note = res.data, f"stored result: {res.label}"
         else:
             data, note = self._demo_data(), \
-                "demo placeholder (numerics pending port)"
+                f"computed from {_data_note(self.recording).lower()}"
         gs = self.fig.add_gridspec(2, 1, height_ratios=[1.4, 1])
         ax1 = self.fig.add_subplot(gs[0])
         ax1.fill_between(data["rate_bins"], data["rate"], lw=0,
@@ -724,7 +792,7 @@ class SpikeContrastView(BaseView):
         ax2.axvline(data["opt_bin_ms"], color="#e4572e", lw=1, ls="--")
         ax2.set_xscale("log")
         ax2.set_xlabel("bin size [ms]")
-        ax2.set_ylabel("variability (demo)")
+        ax2.set_ylabel("Spike-contrast S(Δ)")
         ax2.grid(True, alpha=0.4, which="both")
 
 
@@ -808,17 +876,30 @@ class FeatureMapView(BaseView):
         lay.addWidget(self.combo)
         return box
 
+    def set_recording(self, recording):
+        if recording is not None and hasattr(self, "combo"):
+            current = self.combo.currentText()
+            self.combo.blockSignals(True)
+            self.combo.clear()
+            self.combo.addItems(list(recording.features))
+            if current in list(recording.features):
+                self.combo.setCurrentText(current)
+            self.combo.blockSignals(False)
+        super().set_recording(recording)
+
     def _draw(self):
         rec = self.recording
         name = self.combo.currentText() if hasattr(self, "combo") else ""
         if name not in rec.features:
             name = list(rec.features)[0]
-        grid = np.full((8, 8), np.nan)
-        for k, (r, c) in enumerate(ELECTRODE_GRID):
+        layout, (n_rows, n_cols) = _layout_of(rec)
+        grid = np.full((n_rows, n_cols), np.nan)
+        for k in range(rec.n_channels):
+            r, c = layout[k]
             grid[r, c] = rec.features[name][k]
         ax = self.fig.add_subplot(111)
         im = ax.imshow(grid, cmap="YlGnBu")
         self.fig.colorbar(im, ax=ax, shrink=0.85, label=name)
-        ax.set_xticks(range(8))
-        ax.set_yticks(range(8))
+        ax.set_xticks(range(n_cols))
+        ax.set_yticks(range(n_rows))
         ax.set_title("electrode-wise statistics", fontsize=9)

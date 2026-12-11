@@ -273,19 +273,60 @@ Neuron/Cardio filtering, 4 themes with `drcell-dark` default +
 persistence, all seven views rendering a 60-electrode synthetic
 recording, headless screenshot mode (`--gallery`).
 
-Not wired yet (deliberately): real file I/O, real spike detection (incl.
-STTW), the numerically validated burst/network-burst/synchrony/TSPE/
-Spike-Contrast implementations (what runs now are demo ports and
-placeholders, clearly labelled in the UI), spike sorting, export. Next
-round: port readers (`read_mat` etc.), then DrCell threshold detection
-with golden-file tests (validation plan:
-[`docs/numerics-validation.md`](numerics-validation.md)), then STTW (see
-`docs/sttw-check.md` for the fidelity points to respect).
+**Round 2.1 — the real portation (running on Manuel's test data):**
+
+* `drcell2/analysis/` — GUI-independent ports of the DrCell1 numerics:
+  `read_mat.m` (RAW/TS, MATLAB v7 + v7.3/HDF5, partial loads for the
+  gigabyte RAW files, lazy amplitude-stem reconstruction for TS),
+  `bandstop.m` (causal 50 Hz Chebyshev-II high-pass),
+  `calculateThreshold.m` + `spikedetection.m` (threshold + crossing-run
+  detection), `burstdetection.m` (ISImax / Selinger / Kapucu),
+  the mea-drug-effect-workflow burst + network-burst semantics,
+  Selinger CC + STTC (production ports) and PySpike matrices, and a
+  native Spike-Contrast curve.  Fidelity notes per function:
+  [`docs/numerics-validation.md`](numerics-validation.md) §0.
+* The Data tab's **Import recording** loads real `_RAW.mat` / `_TS.mat`
+  files (time window + channel subset for large RAWs); Preprocessing →
+  **Filter** and Spike Detection → **DrCell threshold detection** run
+  the real ports in place; Feature calculation's burst variants
+  (100/1000 ms, **Selinger, Kapucu**, custom), the synchrony measures
+  and Spike-Contrast compute on whatever recording is loaded.  CLI:
+  `python -m drcell2.gui --load <file> [--load-start S --load-end S
+  --load-channels "1-16"]`.
+* Views follow the recording's electrode layout (MCS 60-grid, sequential
+  64ch, 16ch wells) instead of assuming the 60-electrode grid; the
+  rows view decimates adaptively to stay interactive on 10 kHz ×
+  minutes data.
+* Real-data end-to-end (test recordings from the vault, ~30 s on
+  1 CPU): Japan RAW 60-90 s (64ch, 25 kHz) → filter → 2983 spikes on
+  61/64 electrodes → 236 bursts @100 ms / 143 @1000 ms → network
+  bursts; Labview TS (60ch, 180 s) → 851/41 bursts + network bursts,
+  Selinger CC, STTC, ISI-distance, Spike-contrast; Lille TS (v7.3).
+  Screenshots: `docs/screenshots/realdata_*.png`.
+
+Still not wired (honest scope): golden-file validation against MATLAB
+(the plan in `numerics-validation.md` is the required next step), STTW
+detection, dynamic thresholds, TSPE connectivity + complex network
+measures (placeholder), the remaining DrCell1 burst/NB algorithms
+(Baker, Cocatre-Zilgien, Jungblut, Wagenaar, TAM; Chiappalone,
+Pasquale, Jimbo — listed in the custom dialogs as "port pending"),
+vendor readers (Axion .spk, MCS .h5, 3brain .brw), spike sorting,
+export. Next round: port readers (`read_mat` etc.), then DrCell
+threshold detection with golden-file tests (validation plan:
+[`docs/numerics-validation.md`](numerics-validation.md)), then STTW
+(see `docs/sttw-check.md` for the fidelity points to respect).
 
 ## 4. Repository layout
 
 ```
-drcell2/            Python package (the port; GUI skeleton now)
+drcell2/            Python package (the port; GUI skeleton + real numerics)
+  analysis/         GUI-independent ports of the DrCell1 numerics
+    drcell1_io.py    read_mat.m port (RAW/TS, v7 + v7.3, partial loads)
+    filtering.py     bandstop.m port (causal Chebyshev-II high-pass)
+    spikedetection.py calculateThreshold.m + spikedetection.m ports
+    bursts.py        burstdetection.m (ISImax/Selinger/Kapucu) + workflow
+    synchrony.py     Selinger CC, STTC, PySpike matrices
+    spikecontrast.py native Spike-Contrast curve (Ciba et al.)
   gui/app.py        main window + CLI (python -m drcell2.gui)
   gui/theme.py      themes/QSS (drcell-dark default, Mauve)
   gui/settings.py   tiny JSON settings store (theme persistence)
@@ -293,8 +334,10 @@ drcell2/            Python package (the port; GUI skeleton now)
   gui/views.py      the central recording views (7 styles)
   gui/actions.py    action registry + parameter pop-ups
   gui/detection.py  detection-variant registry (bursts, network bursts)
-  requirements.txt runtime deps (PySide6-Essentials, numpy, matplotlib)
-  tests/test_smoke.py  headless smoke tests (13)
+  requirements.txt runtime deps (PySide6-Essentials, numpy, scipy,
+                   h5py, pyspike, matplotlib)
+  tests/test_smoke.py      headless smoke + real-data GUI tests
+  tests/test_analysis.py  numerics tests (synthetic + real recordings)
 docs/gui-design.md  this document
 docs/sttw-check.md  STTW vs Lieb et al. 2017 fidelity check
 docs/numerics-validation.md  golden-file validation plan (MATLAB↔Python parity)

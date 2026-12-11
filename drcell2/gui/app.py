@@ -307,6 +307,28 @@ class MainWindow(QMainWindow):
         self._rebuild_overlay_panel()
         self._push_state_to_views()
 
+    # ------------------------------------------------------- recording
+    def set_recording(self, recording):
+        """Load a (real) recording into all views (round 2.1).
+
+        Clears the demo/previous feature results (they belonged to the
+        previous recording), pushes the new recording into every view,
+        rebuilds the overlay panel and the status bar.
+        """
+        self.recording = recording
+        self.results.clear()
+        self.style_overlays.clear()
+        for view in self.view_instances:
+            view.set_recording(recording)
+        self._rebuild_overlay_panel()
+        self._push_state_to_views()
+        self._refresh_status()
+
+    def refresh_views(self):
+        """Redraw all views (e.g. after in-place preprocessing)."""
+        for view in self.view_instances:
+            view.refresh()
+
     # ------------------------------------------------------- result store
     def _seed_demo_results(self):
         """Demo overlays from the synthetic recording (clearly labelled)."""
@@ -491,8 +513,22 @@ class MainWindow(QMainWindow):
         theme = self.theme_mgr.current if hasattr(self, "theme_mgr") else None
         if self.recording:
             rec = self.recording
-            info = (f"demo recording — {rec.n_channels} electrodes, "
-                    f"{rec.fs/1000:.0f} kHz, {rec.duration:.0f} s")
+            kind = getattr(rec, "kind", "demo")
+            if kind == "demo":
+                info = (f"demo recording — {rec.n_channels} electrodes, "
+                        f"{rec.fs/1000:.0f} kHz, {rec.duration:.0f} s")
+            else:
+                window = ""
+                if rec.t0 > 0 or \
+                        abs(rec.duration - rec.full_duration) > 0.5:
+                    window = (f", window {rec.t0:.0f}–"
+                              f"{rec.t0 + rec.duration:.0f} s of "
+                              f"{rec.full_duration:.0f} s")
+                filt = f", {rec.filter_applied}" if rec.filter_applied else ""
+                info = (f"{rec.name} ({kind.upper()}) — "
+                        f"{rec.n_channels} electrodes, "
+                        f"{rec.fs/1000:.1f} kHz, {rec.duration:.0f} s"
+                        f"{window}{filt}")
         else:
             info = "no file loaded"
         if self._status_message:
@@ -564,15 +600,20 @@ def capture_gallery(win, out_dir: str) -> list[str]:
 
 def main(demo: bool = False, screenshot: str | None = None,
          theme: str | None = None, offscreen: bool = False,
-         gallery: str | None = None) -> int:
+         gallery: str | None = None, load: str | None = None,
+         load_start: float = 0.0, load_end: float = 0.0,
+         load_channels: str = "") -> int:
     """Create the DrCell2 window.
 
     ``main(demo=True)`` loads a synthetic recording so every view has
-    something to show.  ``screenshot`` grabs the window to a PNG (used by
-    the headless CI/demo run).  ``theme`` picks the start-up theme
-    (default: the persisted choice or ``drcell-dark``).  ``gallery``
-    writes a set of demo screenshots (one per view/theme combination)
-    and exits.
+    something to show.  ``load`` (round 2.1) imports a real DrCell
+    ``_RAW.mat`` / ``_TS.mat`` file instead — with an optional time
+    window (``load_start``/``load_end``, for the gigabyte RAW files)
+    and channel subset (``load_channels``, e.g. ``"1-16"``).
+    ``screenshot`` grabs the window to a PNG (used by the headless
+    CI/demo run).  ``theme`` picks the start-up theme (default: the
+    persisted choice or ``drcell-dark``).  ``gallery`` writes a set of
+    demo screenshots (one per view/theme combination) and exits.
     """
     if offscreen:
         os.environ["QT_QPA_PLATFORM"] = "offscreen"
@@ -580,6 +621,30 @@ def main(demo: bool = False, screenshot: str | None = None,
     app.setApplicationName("DrCell2")
     app.setStyle("Fusion")
     win = MainWindow(demo=demo)
+    if load:
+        from drcell2.analysis import drcell1_io
+
+        channels = None
+        text = (load_channels or "").strip()
+        if text:
+            channels = []
+            for part in text.split(","):
+                part = part.strip()
+                if "-" in part:
+                    lo, hi = part.split("-", 1)
+                    channels.extend(range(int(lo) - 1, int(hi)))
+                elif part:
+                    channels.append(int(part) - 1)
+        time_range = (load_start, load_end) if load_end > load_start \
+            else None
+        try:
+            rec = drcell1_io.read_drcell_mat(load, time_range=time_range,
+                                             channels=channels)
+            win.set_recording(rec)
+            win._status_message = f"loaded {rec.name}"
+        except Exception as exc:                      # noqa: BLE001
+            win._status_message = f"load failed: {exc}"
+        win._refresh_status()
     if theme:
         win._set_theme(theme)
     win.show()
@@ -600,6 +665,17 @@ def cli_main(argv=None) -> int:
                                      description="DrCell2 GUI skeleton")
     parser.add_argument("--demo", action="store_true",
                         help="load a synthetic recording")
+    parser.add_argument("--load", metavar="MAT",
+                        help="load a real DrCell _RAW.mat/_TS.mat file")
+    parser.add_argument("--load-start", type=float, default=0.0,
+                        metavar="S",
+                        help="time-window start for --load (RAW files)")
+    parser.add_argument("--load-end", type=float, default=0.0,
+                        metavar="S",
+                        help="time-window end for --load (0 = whole file)")
+    parser.add_argument("--load-channels", default="", metavar="SPEC",
+                        help="channel subset for --load, 1-based "
+                             "(e.g. '1-16, 20'; empty = all)")
     parser.add_argument("--screenshot", metavar="PNG",
                         help="save a screenshot of the window and exit")
     parser.add_argument("--gallery", metavar="DIR",
@@ -611,7 +687,9 @@ def cli_main(argv=None) -> int:
     args = parser.parse_args(argv)
     return main(demo=args.demo, screenshot=args.screenshot,
                 theme=args.theme, offscreen=args.offscreen,
-                gallery=args.gallery)
+                gallery=args.gallery, load=args.load,
+                load_start=args.load_start, load_end=args.load_end,
+                load_channels=args.load_channels)
 
 
 if __name__ == "__main__":

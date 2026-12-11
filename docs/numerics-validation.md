@@ -1,9 +1,17 @@
 # Numerical validation plan — MATLAB DrCell1 vs the Python port
 
-**Status: plan.** Nothing here is implemented yet — this document defines
-the golden-file validation that every ported numerics stage of DrCell2
-must pass before its results may be shown in the GUI or consumed by
-downstream stages. It complements [`docs/sttw-check.md`](sttw-check.md)
+**Status: round 2.1 implemented the first ported stages** (§0 below:
+DrCell `.mat` I/O, 50 Hz preprocessing filter, threshold spike
+detection, ISI-threshold / Selinger / Kapucu burst detection,
+event-overlap network bursts, Selinger CC + STTC + PySpike synchrony
+matrices, native Spike-Contrast).  They carry per-function fidelity
+notes and synthetic + real-data tests, but **no golden-file comparison
+against MATLAB yet** — the golden plan in §1-§5 below still applies
+unchanged and is the required next step before any of these numbers
+are used for science.  This document defines the golden-file
+validation that every ported numerics stage of DrCell2 must pass
+before its results may be shown in the GUI or consumed by downstream
+stages. It complements [`docs/sttw-check.md`](sttw-check.md)
 (algorithm fidelity of the STTW port) and the portability audit
 (2026-12-11, vault `Reports/DrCell2/`).
 
@@ -13,6 +21,163 @@ Manuel's machine** and committed (or hash-registered) here; CI then runs
 the Python port against them without needing MATLAB.
 
 ---
+
+## 0. Round 2.1 — what is ported, and how far it is verified
+
+All ports live in `drcell2/analysis/` (GUI-independent), tested in
+`drcell2/tests/test_analysis.py` (24 tests, synthetic hand-computed
+expectations + real test recordings) and `test_smoke.py` (GUI-level
+real-data path).  Tests pass headless in < 30 s on 1 CPU.
+
+### 0.1 I/O — `analysis/drcell1_io.py` (port of `read_mat.m`, reading side)
+
+* Supports MATLAB **v7** (scipy) and **v7.3/HDF5** (h5py; the Japan and
+  Lille test files are v7.3), the historical `temp` wrapper
+  (`read_mat.m:46-48`), RAW files (`M/T/SaRa/rec_dur/EL_NUMS/…`) and
+  TS files (`SPIKEZ.TS/AMP/N/PREF`, incl. the `TS == 0` →
+  `SPIKEZ.neg` fallback of `read_mat.m:89-94`).
+* RAW loads accept a **time window + channel subset** (the Japan RAW is
+  64ch × 600 s × float64 ≈ 780 MB — h5py partial reads make a 30 s
+  window a 1.5 s operation).  `M` is cast to **float32** exactly like
+  `read_mat.m:64` (`RAW.M = single(temp.M)`).
+* Per-channel spike times from TS matrices: non-zero entries, **sorted**
+  (`read_mat.m` does not sort, but every consumer needs ascending
+  trains and `mea-drug-effect-workflow` sorts explicitly).
+* TS "raw signal" reconstruction is **lazy**: `read_mat.m:183-196`
+  materialises the amplitude-stem matrix eagerly; DrCell2 rebuilds it
+  on first access (a 60-electrode × 180 s TS file would otherwise cost
+  >400 MB on load).  Indexing verified: `ceil(TS*SaRa)+1` (1-based) ⇔
+  `ceil(t*fs)` (0-based) — asserted by test.
+* Electrode layouts: MCS 60-grid numbering (`EL 12…87` → 8×8 minus
+  corners) vs sequential (Japan 1…64) vs near-square (16ch wells).
+* Verified: v7 round-trip on a synthetic TS written with scipy (spikes,
+  amplitudes, metadata, reconstruction indexing, layout); real loads of
+  the Labview (v7), Lille (v7.3) and Japan (v7.3, partial) files.
+  **Unverified:** byte-level v7.3 string/metadata fidelity (only the
+  numeric paths matter downstream); behaviour on Axion/MCS/3brain
+  vendor files (not ported yet).
+
+### 0.2 Preprocessing filter — `analysis/filtering.py` (port of `bandstop.m`)
+
+* DrCell1's default with `lowerBoundary == 0` is a **50 Hz high-pass**
+  Chebyshev-II (order 3, 20 dB stopband, `HP_cheby2_order3_ripple20`),
+  applied **causally** — reproduced with `scipy.signal.cheby2(...,
+  output="sos")` + `sosfilt`.  `filtfilt` (zero-phase) would NOT match
+  and is never used.
+* Verified: DC attenuation ≤ 0.15 (stopband), unity passband gain at
+  1 kHz, determinism, dtype preservation.  **Unverified:** bit-parity
+  of the filter coefficients vs MATLAB's `cheby2`/`zp2sos` (same
+  bilinear design expected — Tier-B hazard: MATLAB filters in
+  `single`, the port computes in float64 and casts back).
+
+### 0.3 Spike detection — `analysis/spikedetection.py` (ports of
+`calculateThreshold.m` + `spikedetection.m`)
+
+* Auto (non-simple) threshold path: 50 ms noise windows with
+  `std < 5`, half-window advance on rejection, 2 s worth collected
+  per electrode, `threshold = -Multiplier × COL_RMS`; the "noisy"
+  sentinel 10000 (`calculateThreshold.m:171`) suppresses detection.
+* Detection: contiguous below-threshold runs, spike time = time of the
+  run **minimum**, amplitude = that value (`spikedetection.m:198`).
+* Verified on synthetic signals: threshold = −5×RMS exactly; wavelet
+  minima recovered within 3 ms; sentinel electrodes yield no spikes.
+  Real run (Japan 60-90 s, filtered): 2983 spikes on 61/64 electrodes.
+* **Documented deviations / hazards:**
+  - window starts are 1-based in MATLAB (`int32(0.01*SaRa+1)`) — the
+    0-based port can shift the noise-window grid by ±1 sample
+    (Tier-B: affects COL_RMS only through window contents);
+  - `spikedetection.m:136-138` zeros the mask of channel 1 for
+    recordings with > 60 electrodes (`M2(:,1) = 0`) — almost certainly
+    a MATLAB indexing bug (it kills one *column*, not one *row*).
+    DrCell2 does **not** replicate it (the Japan 64ch file would lose
+    electrode 1);
+  - dynamic thresholds (`DynamicThreshold.m`) not ported.
+* **Unverified:** golden-file parity (planned as stage S1).
+
+### 0.4 Burst detection — `analysis/bursts.py`
+
+* `bursts_isi_max` — faithful port of `Burstdetection_ISImax`
+  (`burstdetection.m:828-874`): greedy segmentation from spike *m*
+  while `ISI <= ISI_max`; `o >= SIB_min` → burst; `m += o`; then the
+  `IBI_min` idle skip.  0-padded trains drop `t <= 0` entries like
+  MATLAB's `nonzeros()`.  Scalar or per-channel `ISI_max` (as produced
+  by Selinger/Kapucu) is supported like `burstdetection.m:834-839`.
+* `bursts_selinger` — port of `Burstdetection_SELINGER`
+  (`burstdetection.m:220-377`): log10-ISI histogram (pooled over all
+  electrodes for the `'selinger'` case, per-electrode for
+  `'selinger_one_el'`), `ceil(sqrt(n))` bins, bins ≤ 1 ms zeroed, Otsu
+  threshold (`mean(find(sigma_b² == max))`, round-half-away),
+  `TH = max(TH, TH_min)` with DrCell1's 100 ms default, then ISImax
+  with `SIB_min = 3, IBI_min = 0`.
+* `bursts_kapucu` — port of `Burstdetection_KAPUCU`
+  (`burstdetection.m:151-218`): per-electrode ISI histogram (100 bins,
+  `[0, max ISI]`), CMA = `cumsum/1..bins`, first CMA maximum,
+  skewness alphas (skew<1: 1/0.5, <4: 0.7/0.5, <9: 0.5/0.3, else
+  0.3/0.1; `scipy.stats.skew(bias=True)` = MATLAB's default
+  estimator), threshold = first bin after the maximum where
+  `CMA <= CMA_max × alpha1`.
+* `detect_bursts_workflow` — mea-drug-effect-workflow semantics
+  (split at `ISI > threshold`, keep segments ≥ min spikes, per-
+  electrode min burst rate filter; production defaults 100 ms / 0.05 Hz
+  and 1000 ms / 0.005 Hz).
+* `detect_network_bursts_event_overlap` — mea-wf sweep line (≥ 3
+  simultaneously bursting electrodes, ≥ 0.1 s; `+1` before `−1` at
+  equal times).
+* **Strongest cross-check available without MATLAB:** `bursts_isi_max`
+  (DrCell1 loop) ≡ `detect_bursts_workflow` (production semantics) for
+  `IBI_min = 0` and no burst-rate filter — asserted on 20 random
+  trains and on the real Labview recording (853 = 853 bursts).
+* **Documented deviations:**
+  - Kapucu: when the CMA maximum falls into the **last** histogram bin
+    (near-uniform ISI trains), DrCell1 raises a MATLAB index error
+    (`CMA_cut` empty → `threshold_alpha1_array(1,1)` out of bounds);
+    the port treats it as "no threshold" (no bursts on that electrode)
+    instead of crashing;
+  - the workflow variant does not drop `t = 0` spikes (mea-wf passes
+    real spike trains); the DrCell1 ports do (0 = padding in TS
+    matrices);
+  - `BurstParameterCalculation` is ported as a subset (N, BR, mean
+    BD/SIB/IBI per electrode + chip-level means over non-zeros).
+* **Unverified:** golden-file parity (planned as stage B1/B2); the
+  `BurstParameterCalculation` `CollectiveVariance` chip-level
+  std-weights are simplified to plain means over non-zero values.
+
+### 0.5 Synchrony — `analysis/synchrony.py`
+
+* `selinger_cc_matrix` — port of `mea-drug-effect-workflow
+  synchrony_measures.py::binned_matrix/selinger_cc_mean` (binary 0.5 s
+  bins, last incomplete bin dropped, constant/silent trains → NaN).
+* `sttc_matrix` — port of the same module's Cutts & Eglen 2014 STTC
+  (dt = 5 ms, over-tiling trains excluded, elephant's 0/0 → term = 1).
+* `pyspike_matrix` — thin wrapper over PySpike 0.9 (the library the
+  production pipeline uses through elephant): ISI-distance,
+  SPIKE-distance, rate-independent SPIKE-distance, SPIKE-sync.
+* Verified on synthetic trains (complementary bins → r = −1,
+  identical trains → 1, shifted trains → STTC ≈ 1, dense trains → NaN)
+  and on the real Labview recording.  **Unverified:** elephant
+  cross-check of the adaptive (MRTS='auto') variants the production
+  pipeline uses — plain PySpike matrices are computed here.
+
+### 0.6 Spike-Contrast — `analysis/spikecontrast.py`
+
+* Native implementation of the published curve (Ciba et al. 2018):
+  `S(Δ) = C(Δ)·A(Δ)`, contrast of half-overlapping binned population
+  counts `C = Σ|θ_{k+1} − θ_k| / (2 N_sp)`, amplitude
+  `A = (Σ n_k θ_k / Σ θ_k − 1)/(E − 1)`, Δ from half the recording down
+  to `max(ISI_min/2, 10 ms)` in factor-0.9 steps — exactly the
+  definition in the mea-drug-effect-workflow feature catalogue
+  (`lib/feature_catalog/catalog.py`, entry `sc_curve`).
+* Verified: bounds [0, 1], synchronous trains score higher than
+  asynchronous ones, degenerate inputs safe.  Real data: S_max = 0.86
+  at 2.78 s on the filtered Japan slice (a strongly bursty epoch).
+* **Unverified — important:** numerical cross-check against
+  `elephant.spike_train_synchrony.spike_contrast` (the production
+  implementation).  The formula follows the catalogue; the exact
+  binning edge convention of elephant (closed/open intervals at bin
+  borders) may differ by one spike per border.  Do not use for
+  science before this check passes.
+
+
 
 ## 1. What gets compared, stage by stage
 

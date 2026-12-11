@@ -4,3 +4,10 @@ PySide6-Essentials>=6.5
 numpy>=1.24
 matplotlib>=3.7
 Pillow>=10.0
+# round 2.1: the ported analysis path (drcell2/analysis)
+scipy>=1.10        # .mat I/O fallback (v7), cheby2 filter design, skewness
+h5py>=3.8          # MATLAB v7.3 (HDF5) RAW/TS files, partial reads
+pyspike>=0.9       # ISI-/SPIKE-distance, SPIKE-sync matrices
+                   # NOTE: pyspike builds a C extension — on systems with
+                   # a noexec /tmp, install with: TMPDIR=<writable-dir> pip install pyspike
+

@@ -365,5 +365,123 @@ class TestGuiSkeleton(unittest.TestCase):
         self.assertTrue(any(self.win.plot_flags.values()))
 
 
+# ---------------------------------------------------------------------------
+# Round 2.1: the real portation path through the GUI (skipped when the
+# vault test recordings are absent)
+# ---------------------------------------------------------------------------
+
+_TESTDATA = "/home/mc/Research/ObsidianVault/Projects/DrCell2/Testdata"
+_JAPAN_RAW = os.path.join(_TESTDATA, "Japan-to-DrCell1",
+                          "01_pre_spon_RAW.mat")
+_LABVIEW_TS = os.path.join(_TESTDATA, "Labview-to-DrCell1",
+                           "1-well_60el-per-well",
+                           "000uM_180s_merged_TS.mat")
+
+
+@unittest.skipUnless(os.path.isfile(_JAPAN_RAW),
+                     "vault test data not present")
+class TestRealDataThroughGui(unittest.TestCase):
+    """Load a real RAW file, run filter + spike detection + bursts via
+    the action registry and check the views pick everything up."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls._tmp = tempfile.TemporaryDirectory()
+        os.environ["DRCELL2_SETTINGS"] = os.path.join(cls._tmp.name,
+                                                     "settings.json")
+        cls.app = QApplication.instance() or QApplication(sys.argv[:1])
+        cls.app.setStyle("Fusion")
+        cls.win = MainWindow(demo=False)
+        cls.win.resize(1280, 800)
+        cls.win.show()
+        cls.app.processEvents()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.win.close()
+        cls._tmp.cleanup()
+
+    def _run(self, action_id, params=None):
+        spec = actions.action_by_id(action_id)
+        values = params if params is not None else \
+            {ps.key: ps.default for ps in spec.params}
+        return spec.run(values, context={"window": self.win,
+                                         "plot_into_view": True})
+
+    def test_import_filter_detect_bursts(self):
+        # 1) import a 10 s / 16-channel window of the Japan RAW file
+        msg = self._run("data.import", {
+            "path": _JAPAN_RAW, "time_start_s": 60.0, "time_end_s": 70.0,
+            "channels": "1-16"})
+        self.assertIn("Loaded", msg)
+        rec = self.win.recording
+        self.assertIsNotNone(rec)
+        self.assertEqual(rec.n_channels, 16)
+        self.assertEqual(rec.fs, 25000.0)
+        self.assertEqual(rec.kind, "raw")
+        self.assertIn("window 60–70 s", self.win.statusLeft.text())
+        # views were rebuilt for the new recording (e.g. feature combo)
+        fmap = self.win.view_instances[
+            [s.id for s in plotstyles.all_styles()].index("feature-map")]
+        self.assertEqual(fmap.combo.count(),
+                         len(self.win.recording.features))
+
+        # 2) DrCell1 preprocessing filter (in place)
+        msg = self._run("prep.filter", {"enable": True, "f_edge": 50.0})
+        self.assertIn("Filtered", msg)
+        self.assertTrue(self.win.recording.filter_applied)
+
+        # 3) DrCell1 threshold spike detection
+        msg = self._run("spike.drcell_threshold",
+                        {"threshold": 5.0, "polarity": "negative"})
+        self.assertIn("spikes on", msg)
+        self.assertGreater(sum(len(s) for s in
+                               self.win.recording.spikes), 50)
+        self.assertIn("spikes.threshold", self.win.results)
+
+        # 4) both production burst variants on the real spikes — with
+        # the raster style active so they land as raster overlays
+        self.win.view_combo.setCurrentIndex(
+            [s.id for s in plotstyles.all_styles()].index("raster"))
+        self.app.processEvents()
+        msg100 = self._run("bursts_100ms")
+        msg1000 = self._run("bursts_1000ms")
+        self.assertIn("bursts on", msg100)
+        self.assertIn("bursts on", msg1000)
+        self.assertIn("raw recording", msg100)   # honest provenance
+        self.assertLessEqual({"bursts_100ms", "bursts_1000ms"},
+                             self.win.style_overlays["raster"])
+        # 5) Selinger + Kapucu (DrCell1 ports) run on real data
+        self.assertIn("bursts on", self._run("bursts_selinger"))
+        self.assertIn("bursts on", self._run("bursts_kapucu"))
+
+    def test_ts_import_and_views(self):
+        """A real TS file: spikes render in the raster without raw
+        loading, and the Selinger CC action computes on them."""
+        if not os.path.isfile(_LABVIEW_TS):
+            self.skipTest("Labview TS file not present")
+        msg = self._run("data.import", {"path": _LABVIEW_TS,
+                                        "time_start_s": 0.0,
+                                        "time_end_s": 0.0,
+                                        "channels": ""})
+        self.assertIn("Loaded", msg)
+        rec = self.win.recording
+        self.assertEqual(rec.kind, "ts")
+        self.assertEqual(rec.n_channels, 60)
+        self.assertGreater(sum(len(s) for s in rec.spikes), 0)
+        # raster view draws the real spikes
+        self.win.view_combo.setCurrentIndex(
+            [s.id for s in plotstyles.all_styles()].index("raster"))
+        self.app.processEvents()
+        raster = self.win.view_instances[
+            [s.id for s in plotstyles.all_styles()].index("raster")]
+        self.assertGreater(len(raster.fig.get_axes()), 0)
+        # synchrony action computes a real matrix
+        msg = self._run("sync.selinger_cc")
+        self.assertIn("computed on the loaded recording", msg)
+        matrix = self.win.results["sync.selinger_cc"].data["matrix"]
+        self.assertEqual(matrix.shape, (60, 60))
+
+
 if __name__ == "__main__":
     unittest.main()

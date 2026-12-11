@@ -10,9 +10,12 @@ Numerics validation plan: [`docs/numerics-validation.md`](../docs/numerics-valid
 ## Run
 
 ```bash
-pip install -r drcell2/requirements.txt   # PySide6-Essentials, numpy, matplotlib
+pip install -r drcell2/requirements.txt   # PySide6-Essentials, numpy, scipy, h5py, pyspike, matplotlib
 python -m drcell2.gui                     # interactive (empty window)
 python -m drcell2.gui --demo              # interactive with a synthetic 60-electrode recording
+# round 2.1: load a real DrCell recording (time window + channel subset
+# for the gigabyte RAW files):
+python -m drcell2.gui --load path/to/01_pre_spon_RAW.mat --load-start 60 --load-end 90
 ```
 
 Headless (CI / sandbox) with screenshots:
@@ -57,19 +60,38 @@ app.main(demo=True, screenshot="shot.png", theme="drcell-dark")
 
 ## Status
 
-Skeleton — real analysis numerics are not ported yet. What runs on
-button clicks: the demo ISI-threshold burst detector and event-overlap
-network-burst merger (demo ports of the mea-drug-effect-workflow
-implementations, on synthetic data, not yet golden-file validated), a
-demo Selinger-CC corrcoef, and clearly-labelled placeholders for
-everything else. No file I/O, no spike detection, no export. MATLAB
-DrCell1 (`Cardio/`, `Neuro/`, `shared/`, `DrCell.m`) remains untouched
-in this repository as the behavioural reference for the port.
+Round 2.1 — the first real portation runs end-to-end on real
+recordings (verified on the vault test data: Japan RAW 64ch/25 kHz,
+Labview + Lille TS):
+
+* **I/O**: DrCell `_RAW.mat` / `_TS.mat` (MATLAB v7 and v7.3/HDF5),
+  partial time/channel loads for big RAW files, lazy amplitude-stem
+  reconstruction for TS (`drcell2/analysis/drcell1_io.py`).
+* **Preprocessing**: DrCell1's causal 50 Hz Chebyshev-II high-pass
+  (`bandstop.m` port).
+* **Spike detection**: `calculateThreshold.m` + `spikedetection.m`
+  ports (spike-free-window RMS thresholds, crossing runs).
+* **Feature calculation**: burst variants 100 ms / 1000 ms
+  (mea-drug-effect-workflow semantics), **Selinger and Kapucu**
+  (DrCell1 ports), custom-parameter slots; event-overlap network
+  bursts; Selinger CC, STTC and PySpike ISI-/SPIKE-distance /
+  SPIKE-sync matrices; native Spike-Contrast curve (Ciba et al.).
+
+All of it is tested on synthetic hand-computed cases plus the real
+test recordings (`drcell2/tests/`, 39 tests, < 30 s headless) — but
+**not yet golden-file validated against MATLAB** (fidelity notes and
+open hazards: `docs/numerics-validation.md` §0). TSPE connectivity,
+STTW detection, the remaining DrCell1 burst/NB algorithms, vendor
+readers (Axion .spk, MCS .h5, 3brain .brw), spike sorting and export
+are still placeholders / not ported. MATLAB DrCell1 (`Cardio/`,
+`Neuro/`, `shared/`, `DrCell.m`) remains untouched in this repository
+as the behavioural reference for the port.
 
 ## Sandbox test recipe (this repo was verified with)
 
 ```bash
-python -m venv .venv/gui && .venv/gui/bin/pip install PySide6-Essentials numpy matplotlib
+python -m venv .venv/gui && .venv/gui/bin/pip install -r drcell2/requirements.txt
+# (pyspike builds a C extension — with a noexec /tmp use: TMPDIR=<writable-dir> pip install pyspike)
 LD_LIBRARY_PATH=<extracted libGL/libEGL/libxkbcommon/libdbus> \
 QT_QPA_PLATFORM=offscreen .venv/gui/bin/python -m unittest discover -s drcell2/tests
 LD_LIBRARY_PATH=<extracted libGL/libEGL/libxkbcommon/libdbus> \
