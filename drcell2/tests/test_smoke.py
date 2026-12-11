@@ -55,9 +55,41 @@ class TestGuiSkeleton(unittest.TestCase):
         cardio_ids = {a.id for a in actions.actions_for("Spike Detection",
                                                         "cardio")}
         self.assertIn("spike.sttw", neuron_ids)
+        self.assertIn("spike.combined", neuron_ids)
         self.assertNotIn("spike.sttw", cardio_ids)
+        self.assertNotIn("spike.combined", cardio_ids)
         self.assertIn("spike.cardio_beats", cardio_ids)
         self.assertNotIn("spike.cardio_beats", neuron_ids)
+
+    def test_signal_rows_page_setting(self):
+        """DrCell1 radio_fouralltime: 4 rows visible, scrollable over all.
+
+        The page size must be an explicit setting (default 4 rows at
+        80 px), not an accident of window height; the canvas itself
+        always covers every electrode.
+        """
+        view = views.SignalRowsView(views.DemoRecording())
+        try:
+            self.assertEqual(view.rows_visible, 4)      # DrCell1 default
+            self.assertEqual(view.row_height_px, 80)
+            self.assertEqual(view.page_rows(), 4)
+            self.assertEqual(view.page_height(), 4 * 80)
+            # canvas covers ALL electrodes, one row per electrode
+            n = view.recording.n_channels
+            self.assertEqual(view.canvas.minimumHeight(), 80 * n)
+            # viewport is fixed to exactly one page
+            self.assertEqual(view._scroll.minimumHeight(), 4 * 80)
+            self.assertEqual(view._scroll.maximumHeight(), 4 * 80)
+            # the spinbox drives the page size
+            view.rows_spin.setValue(8)
+            self.assertEqual(view.rows_visible, 8)
+            self.assertEqual(view._scroll.maximumHeight(), 8 * 80)
+            # spinbox range is clamped to the channel count
+            view.rows_spin.setValue(10_000)
+            self.assertEqual(view.rows_visible, n)
+            self.assertEqual(view.page_rows(), n)
+        finally:
+            view.deleteLater()
 
     def test_themes_exist(self):
         self.assertEqual(len(THEMES), 4)

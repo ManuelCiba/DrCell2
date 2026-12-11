@@ -279,13 +279,17 @@ register(ActionSpec(
 
 register(ActionSpec(
     id="spike.sttw",
-    title="STTW / SWTTEO (Lieb et al. 2017)…",
+    title="STTW / SWTTEO — bare (Lieb et al. 2017)…",
     tab="Spike Detection",
     section="Detection",
-    description="Stationary-wavelet Teager-energy-operator detection "
-                "(Lieb, Stark & Thielemann 2017, J Neural Eng 14:036013). "
-                "Defaults follow the paper: sym5, 2 levels, 1.3 ms Hamming "
-                "smoothing, no window normalisation.",
+    description="Bare stationary-wavelet Teager-energy-operator detection. "
+                "Wavelet, decomposition level and smoothing follow the "
+                "published parameters (Lieb, Stark & Thielemann 2017, "
+                "J Neural Eng 14:036013): sym5, 2 levels, 1.3 ms Hamming "
+                "smoothing, no window normalisation. The paper leaves the "
+                "real-data threshold rule open — the noise-based threshold "
+                "factor is lab-tuned (DrCell1 testfoo.m; see "
+                "docs/sttw-check.md).",
     params=(
         ParamSpec("wavelet", "Wavelet", "choice", "sym5",
                   ("sym4", "sym5", "sym7", "db7", "coif4")),
@@ -293,10 +297,36 @@ register(ActionSpec(
                   minimum=1, maximum=5),
         ParamSpec("smooth_ms", "TEO smoothing window", "float", 1.3,
                   minimum=0.0, unit="ms"),
-        ParamSpec("combine", "Combine with DrCell threshold (DrCell1 mode)",
-                  "bool", True),
+        ParamSpec("threshold_fac", "Threshold factor (lab-tuned)", "float",
+                  1.11e3, minimum=0.0),
     ),
-    run=_log_run("STTW/SWTTEO detection"),
+    run=_log_run("STTW/SWTTEO detection (bare, paper parameters)"),
+    modes=("neuron",),
+))
+
+register(ActionSpec(
+    id="spike.combined",
+    title="Combined detection (threshold + STTW, lab-tuned)…",
+    tab="Spike Detection",
+    section="Detection",
+    description="DrCell1's default ensemble: a spike counts only if it is "
+                "found by BOTH the Nick et al. (2013) threshold detection "
+                "and the STTW/SWTTEO detection (intersection of the two "
+                "spike-position sets). This combined mode is lab-tuned and "
+                "is NOT the method of Lieb et al. 2017 — the paper "
+                "proposes neither count-matching nor intersection "
+                "(details: docs/sttw-check.md).",
+    params=(
+        ParamSpec("threshold", "DrCell threshold factor", "float", 5.0,
+                  minimum=1.0),
+        ParamSpec("wavelet", "Wavelet", "choice", "sym5",
+                  ("sym4", "sym5", "sym7", "db7", "coif4")),
+        ParamSpec("level", "SWT decomposition level", "int", 2,
+                  minimum=1, maximum=5),
+        ParamSpec("smooth_ms", "TEO smoothing window", "float", 1.3,
+                  minimum=0.0, unit="ms"),
+    ),
+    run=_log_run("Combined (threshold + STTW) detection"),
     modes=("neuron",),
 ))
 

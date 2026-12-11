@@ -3,6 +3,7 @@
 First runnable skeleton of the DrCell2 GUI — the Python port of the MATLAB
 DrCell1 toolbox. Design decisions: [`docs/gui-design.md`](../docs/gui-design.md).
 STTW/SWTTEO fidelity check: [`docs/sttw-check.md`](../docs/sttw-check.md).
+Numerics validation plan: [`docs/numerics-validation.md`](../docs/numerics-validation.md).
 
 ![DrCell2 skeleton — dark theme, raster view](../docs/screenshots/view3_raster_overlays_drcell-dark.png)
 
@@ -36,9 +37,10 @@ app.main(demo=True, screenshot="shot.png", theme="drcell-dark")
   `gui/actions.py`).
 * Neuron / Cardio mode switch (filters mode-specific actions).
 * Always-visible central view, switchable between DrCell1's two electrode
-  views (all-electrodes-1 s; electrode-rows full-recording, scrollable), a
-  raster view with burst / network-burst / spike-contrast / TSPE overlays,
-  and a 2-D feature map.
+  views (all-electrodes-1 s; electrode-rows full-recording, scrollable —
+  4 rows visible by default, explicit page setting), a raster view with
+  burst / network-burst / spike-contrast / TSPE overlays, and a 2-D
+  feature map.
 * 4 themes: DrCell Classic light/dark (DrCell1's button colours) and
   Ubuntu-inspired light/dark. Ctrl+L / Ctrl+D switch light/dark.
 * `--demo` loads a synthetic recording so all views render without data.

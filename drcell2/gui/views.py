@@ -7,7 +7,9 @@ are overlaid on the raster:
 * ``SignalAllView``  — "All electrodes for 1 s"  (DrCell1 ``radio_allinone``)
 * ``SignalRowsView`` — "N electrodes, full recording, vertically scrollable"
                        (DrCell1 ``radio_fouralltime``/HD mode generalised;
-                       4 rows visible, scroll through all electrodes)
+                       page = 4 visible rows by default — an explicit,
+                       testable ``rows_visible``/``row_height_px`` setting —
+                       scroll through all electrodes)
 * ``RasterView``     — spike raster with burst / network-burst /
                        spike-contrast / TSPE-graph overlays
 * ``FeatureMapView`` — 2-D electrode-layout colormap of a selected feature
@@ -25,6 +27,7 @@ from PySide6.QtWidgets import (
     QComboBox,
     QScrollArea,
     QSlider,
+    QSpinBox,
     QVBoxLayout,
     QWidget,
 )
@@ -230,18 +233,95 @@ class SignalAllView(BaseView):
 
 class SignalRowsView(BaseView):
     """DrCell1 view 2 (generalised): electrodes as rows over the whole
-    recording, vertically scrollable (4 rows visible, like DrCell1)."""
+    recording, vertically scrollable.
+
+    DrCell1's ``radio_fouralltime`` showed 4 electrode rows and scrolled
+    through the whole recording.  DrCell2 turns that page size into an
+    explicit, documented and testable setting instead of an accident of
+    the window height:
+
+    * ``row_height_px`` — pixel height of one electrode row (default 80),
+    * ``rows_visible``  — electrode rows visible at once (default 4,
+      DrCell1's value; adjustable via a spinbox in the control row).
+
+    The canvas always covers *all* electrodes (scroll/wheel through the
+    entire recording); the viewport is fixed to exactly ``page_rows()``
+    rows, so DrCell1's "4 electrodes visible, scrollable over all"
+    behaviour is guaranteed at any window size.
+    """
 
     title = "Signal — electrode rows (full recording)"
+
+    #: DrCell1 ``radio_fouralltime``: 4 electrode rows visible per page.
+    DEFAULT_ROWS_VISIBLE = 4
+    #: Pixel height of one electrode row (readable trace + row label).
+    DEFAULT_ROW_HEIGHT_PX = 80
+
+    def __init__(self, recording: DemoRecording | None = None,
+                 row_height_px: int = DEFAULT_ROW_HEIGHT_PX,
+                 rows_visible: int = DEFAULT_ROWS_VISIBLE):
+        self.row_height_px = int(row_height_px)
+        self.rows_visible = int(rows_visible)
+        super().__init__(recording)
+
+    # -- explicit, testable page geometry ---------------------------------
+    def page_rows(self) -> int:
+        """Rows visible at once (``rows_visible``, clamped to N channels)."""
+        if self.recording is not None:
+            return min(self.rows_visible, self.recording.n_channels)
+        return self.rows_visible
+
+    def page_height(self) -> int:
+        """Height of the visible page in px (``page_rows()`` rows)."""
+        return self.row_height_px * self.page_rows()
+
+    def set_rows_visible(self, rows: int):
+        """Change how many electrode rows are visible at once (1..N)."""
+        self.rows_visible = int(rows)
+        self._apply_page_geometry()
+
+    def _make_controls(self) -> QWidget:
+        box = QWidget()
+        lay = QVBoxLayout(box)
+        lay.setContentsMargins(4, 2, 4, 2)
+        self.rows_spin = QSpinBox()
+        n = self.recording.n_channels if self.recording is not None else 60
+        self.rows_spin.setRange(1, max(int(n), 1))
+        self.rows_spin.setValue(self.rows_visible)
+        self.rows_spin.setPrefix("visible electrode rows: ")
+        self.rows_spin.setToolTip(
+            "DrCell1's radio_fouralltime showed 4 rows; this setting makes "
+            "the page size explicit. The list itself always covers ALL "
+            "electrodes and scrolls.")
+        self.rows_spin.valueChanged.connect(self.set_rows_visible)
+        lay.addWidget(self.rows_spin)
+        return box
 
     def _make_canvas_host(self) -> QWidget:
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
-        if self.recording:
-            # ~80 px per electrode row -> tall canvas, scrolled by Qt
-            self.canvas.setMinimumHeight(80 * self.recording.n_channels)
+        self._scroll = scroll
+        if self.recording is not None:
+            # all electrodes at row_height_px -> tall canvas, scrolled by Qt
+            self.canvas.setMinimumHeight(self.row_height_px
+                                         * self.recording.n_channels)
         scroll.setWidget(self.canvas)
+        self._apply_page_geometry()
         return scroll
+
+    def _apply_page_geometry(self):
+        """Fix the viewport to exactly ``page_rows()`` rows (DrCell1: 4)."""
+        scroll = getattr(self, "_scroll", None)
+        if scroll is not None:
+            scroll.setFixedHeight(self.page_height())
+
+    def set_recording(self, recording):
+        super().set_recording(recording)
+        if recording is not None:
+            self.canvas.setMinimumHeight(self.row_height_px
+                                         * recording.n_channels)
+            self.rows_spin.setRange(1, max(int(recording.n_channels), 1))
+        self._apply_page_geometry()
 
     def _draw(self):
         rec = self.recording

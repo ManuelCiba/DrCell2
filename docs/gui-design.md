@@ -3,7 +3,9 @@
 **Status:** proposal + working skeleton for discussion. Nothing here is final;
 the skeleton is built so that every decision below is cheap to change.
 **Companion documents:** [`docs/sttw-check.md`](sttw-check.md) (STTW vs
-Lieb et al. 2017), [`drcell2/README.md`](../drcell2/README.md) (how to run).
+Lieb et al. 2017), [`docs/numerics-validation.md`](numerics-validation.md)
+(golden-file validation plan for the MATLAB→Python port),
+[`drcell2/README.md`](../drcell2/README.md) (how to run).
 
 ---
 
@@ -82,10 +84,12 @@ learns the tool in. Deviations from DrCell1 are marked.
    (they are the "do everything" entry point).
 2. **Preprocessing** — filtering (50 Hz band-stop etc.), bad-electrode
    management (invert/zero/exclude), 6-well chamber selection.
-3. **Spike Detection** — DrCell threshold detection (Nick 2013), STTW/
-   SWTTEO (Lieb 2017), dynamic threshold, the DrCell1 "combined"
-   (threshold ∩ STTW) mode. Cardio mode replaces this tab's content with
-   beat detection.
+3. **Spike Detection** — DrCell threshold detection (Nick 2013), bare
+   STTW/SWTTEO (published parameters from Lieb et al. 2017), dynamic
+   threshold, and the DrCell1 "combined" (threshold ∩ STTW, lab-tuned)
+   mode as a *separately named* action — the combined ensemble is
+   lab work, not the paper's method (details: `docs/sttw-check.md`).
+   Cardio mode replaces this tab's content with beat detection.
 4. **Spike Sorting** — placeholder, as requested. Two entries: an automated
    sorter and manual curation. Recommended candidate for the automated slot:
    **SpikeInterface** wrappers around established unsupervised sorters
@@ -115,10 +119,14 @@ DrCell1's two view modes are kept 1:1 in spirit, and generalised:
   traces, time slider. Unchanged.
 * **Signal — electrode rows (full recording):** DrCell1
   `radio_fouralltime` (4 electrodes, whole signal) and the HD-MEA
-  single-electrode mode are merged into one scrollable rows view: N rows,
-  4 visible, scroll through all electrodes — the HD case is just N=1 with a
-  bigger row. *Deviation:* one generalised view instead of three
-  special-cased ones.
+  single-electrode mode are merged into one scrollable rows view: the
+  canvas covers all N rows over the whole recording, and the viewport is
+  fixed to exactly `rows_visible` rows (default 4 = DrCell1) at
+  `row_height_px` (default 80) — an explicit, testable page setting
+  (spinbox in the view's control row) instead of an accident of window
+  height; the HD case is just N=1 with a bigger row. *Deviation:* one
+  generalised view instead of three special-cased ones, with DrCell1's
+  page size kept as a guaranteed default.
 * **Raster + overlays (new, the visualisation focus):** raster with —
   * bursts (amber markers per electrode),
   * network bursts (violet bands),
@@ -174,7 +182,7 @@ Theme switcher in the sidebar + menu shortcuts (Ctrl+L light, Ctrl+D dark).
 
 ## 3. What is in the skeleton (and what is not)
 
-Working now: window/tab/sidebar/status layout, 7 tabs, ~20 registered
+Working now: window/tab/sidebar/status layout, 7 tabs, 20 registered
 actions with parameter pop-ups (Run buttons log to the status bar — no
 analysis is executed), Neuron/Cardio filtering, 4 themes, all four views
 rendering a 60-electrode synthetic recording, headless screenshot mode
@@ -183,8 +191,9 @@ rendering a 60-electrode synthetic recording, headless screenshot mode
 Not wired yet (deliberately): real file I/O, real spike detection (incl.
 STTW), bursts/network bursts/synchrony/TSPE computations, spike sorting,
 export. Next round: port readers (`read_mat` etc.), then DrCell threshold
-detection with golden-file tests, then STTW (see `docs/sttw-check.md` for
-the fidelity points to respect).
+detection with golden-file tests (validation plan:
+[`docs/numerics-validation.md`](numerics-validation.md)), then STTW (see
+`docs/sttw-check.md` for the fidelity points to respect).
 
 ## 4. Repository layout
 
@@ -197,6 +206,7 @@ drcell2/            Python package (the port; GUI skeleton now)
   requirements.txt runtime deps (PySide6-Essentials, numpy, matplotlib)
 docs/gui-design.md  this document
 docs/sttw-check.md  STTW vs Lieb et al. 2017 fidelity check
+docs/numerics-validation.md  golden-file validation plan (MATLAB↔Python parity)
 docs/screenshots/  demo screenshots (all views/themes)
 Cardio/ Neuro/ shared/ DrCell.m   MATLAB DrCell1 — untouched reference
 ```
