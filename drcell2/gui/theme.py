@@ -2,23 +2,34 @@
 
 Four themes are shipped with this skeleton:
 
-* ``drcell-light``  (default) — DrCell1's highlight colours
+* ``drcell-dark``  (**default**) — DrCell1's highlight colours
   (light blue ``#81E5F7`` for normal buttons, teal ``#32FEED`` for
   "big"/run buttons, taken from ``Neuro/Neuro.m`` lines 72-74) on a
-  clean light surface.
-* ``drcell-dark``   — same accents on a dark surface.
-* ``ubuntu-light`` / ``ubuntu-dark`` — Ubuntu/Yaru-inspired palettes
-  (orange ``#E95420`` + aubergine ``#772953``). We only reuse colour
-  values and general proportions, not any Yaru theme assets.
+  dark surface.  Manuel's round-2 request made this the default.
+* ``drcell-light`` — same accents on a light surface.
+* ``mauve-light`` / ``mauve-dark`` — pink/purple accent palettes.
+  These were called "Ubuntu" in round 1 (Yaru orange + aubergine);
+  Manuel asked for **no orange at all, pink/purple only**, and a
+  non-trademarked name — hence "Mauve" (orchid purple ``#8d55b0`` /
+  ``#c77bd9`` and pink ``#a84d97`` / ``#f2a0d5``).  All accent hues
+  are in the 270°-322° range; the old Yaru orange ``#E95420``
+  (hue 24°) is gone completely.
+
+Readability is enforced by a unit test (``tests/test_smoke.py``,
+``test_theme_contrast``): every text/background pair listed in
+``CONTRAST_PAIRS`` must reach WCAG AA (contrast ratio >= 4.5).
 
 The ``ThemeManager`` builds a Qt style sheet (QSS) for the whole app and
 matching ``matplotlib`` rcParams so that embedded plots recolour with the
 theme.  Adding a new theme = adding one ``Theme`` dataclass entry.
+The selected theme is remembered across sessions (``gui/settings.py``).
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+
+from . import settings
 
 
 @dataclass(frozen=True)
@@ -68,8 +79,11 @@ class Theme:
 #   GUI_Color_BigButton = ([0 204 187]+50)/255 -> rgb(50,254,237)  = #32FEED
 DRCELL_BLUE = "#81E5F7"
 DRCELL_TEAL = "#32FEED"
-UBUNTU_ORANGE = "#E95420"
-UBUNTU_AUBERGINE = "#772953"
+# Mauve accents (pink/purple only — replaced the round-1 Yaru orange):
+MAUVE_PURPLE = "#8d55b0"     # light-theme primary (orchid purple, hue 277°)
+MAUVE_PURPLE_DK = "#c77bd9"  # dark-theme primary (bright purple, hue 289°)
+MAUVE_PINK = "#a84d97"       # light-theme secondary (magenta pink, hue 311°)
+MAUVE_PINK_DK = "#f2a0d5"    # dark-theme secondary (bright pink, hue 321°)
 
 THEMES: dict[str, Theme] = {
     "drcell-light": Theme(
@@ -114,51 +128,103 @@ THEMES: dict[str, Theme] = {
         plot_accent="#81E5F7",
         plot_accent2="#32FEED",
     ),
-    "ubuntu-light": Theme(
-        name="ubuntu-light",
-        label="Ubuntu (Light)",
+    "mauve-light": Theme(
+        name="mauve-light",
+        label="Mauve (Light)",
         dark=False,
-        window="#f7f7f7",
+        window="#f6f4f8",
         surface="#ffffff",
-        surface_alt="#f2f1f0",
-        border="#d0ccc9",
-        text="#181715",
-        text_muted="#66625d",
-        accent=UBUNTU_ORANGE,
+        surface_alt="#f3eef7",
+        border="#d5cde0",
+        text="#221d29",
+        text_muted="#655c72",
+        accent=MAUVE_PURPLE,
         accent_text="#ffffff",
-        accent2=UBUNTU_AUBERGINE,
+        accent2=MAUVE_PINK,
         accent2_text="#ffffff",
-        selection="#f8ddd3",
+        selection="#eadff3",
         plot_bg="#ffffff",
-        plot_fg="#181715",
-        plot_grid="#dedbd8",
-        plot_accent="#E95420",
-        plot_accent2="#772953",
+        plot_fg="#221d29",
+        plot_grid="#ded7e4",
+        plot_accent=MAUVE_PURPLE,
+        plot_accent2="#c255a1",
     ),
-    "ubuntu-dark": Theme(
-        name="ubuntu-dark",
-        label="Ubuntu (Dark)",
+    "mauve-dark": Theme(
+        name="mauve-dark",
+        label="Mauve (Dark)",
         dark=True,
-        window="#242424",
-        surface="#2d2d2d",
-        surface_alt="#3a3a3a",
-        border="#454545",
-        text="#f7f7f7",
-        text_muted="#b8b8b8",
-        accent=UBUNTU_ORANGE,
-        accent_text="#ffffff",
-        accent2="#a06bd6",
-        accent2_text="#ffffff",
-        selection="#5a3521",
-        plot_bg="#2b2b2b",
-        plot_fg="#f2f2f2",
-        plot_grid="#444444",
-        plot_accent="#E95420",
-        plot_accent2="#a06bd6",
+        window="#262229",
+        surface="#2e2a33",
+        surface_alt="#3b3540",
+        border="#463f4c",
+        text="#f5f2f7",
+        text_muted="#b9b0c1",
+        accent=MAUVE_PURPLE_DK,
+        accent_text="#2a0f33",
+        accent2=MAUVE_PINK_DK,
+        accent2_text="#33122a",
+        selection="#4a3355",
+        plot_bg="#2b2730",
+        plot_fg="#efeaf3",
+        plot_grid="#443d4d",
+        plot_accent=MAUVE_PURPLE_DK,
+        plot_accent2=MAUVE_PINK_DK,
     ),
 }
 
-DEFAULT_THEME = "drcell-light"
+#: Manuel's round-2 request: the dark DrCell theme is the default.
+DEFAULT_THEME = "drcell-dark"
+
+#: (foreground attribute, background attribute) pairs that must satisfy
+#: WCAG AA (>= 4.5:1) — enforced by tests/test_smoke.py::test_theme_contrast.
+CONTRAST_PAIRS = (
+    ("text", "window"),
+    ("text", "surface"),
+    ("text_muted", "surface"),
+    ("text_muted", "window"),
+    ("accent_text", "accent"),
+    ("accent2_text", "accent2"),
+    ("plot_fg", "plot_bg"),
+)
+
+
+# ---------------------------------------------------------------------------
+# WCAG contrast helpers (used by the tests and documented in the report)
+# ---------------------------------------------------------------------------
+
+def relative_luminance(hexcolor: str) -> float:
+    """WCAG 2.x relative luminance of an ``#rrggbb`` colour."""
+    h = hexcolor.lstrip("#")
+    r, g, b = (int(h[i:i + 2], 16) / 255 for i in (0, 2, 4))
+
+    def lin(c):
+        return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+
+    return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+
+
+def contrast_ratio(hex_a: str, hex_b: str) -> float:
+    """WCAG contrast ratio between two ``#rrggbb`` colours."""
+    la, lb = relative_luminance(hex_a), relative_luminance(hex_b)
+    hi, lo = max(la, lb), min(la, lb)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+def color_hue(hexcolor: str) -> float:
+    """HSV hue of an ``#rrggbb`` colour in degrees (0-360)."""
+    h = hexcolor.lstrip("#")
+    r, g, b = (int(h[i:i + 2], 16) / 255 for i in (0, 2, 4))
+    mx, mn = max(r, g, b), min(r, g, b)
+    if mx == mn:
+        return 0.0
+    d = mx - mn
+    if mx == r:
+        ang = ((g - b) / d) % 6
+    elif mx == g:
+        ang = (b - r) / d + 2
+    else:
+        ang = (r - g) / d + 4
+    return ang * 60.0
 
 
 # ---------------------------------------------------------------------------
@@ -297,6 +363,9 @@ QCheckBox::indicator:checked, QRadioButton::indicator:checked {{
     background: {accent};
     border-color: {accent};
 }}
+QCheckBox#PlotFlag {{ color: {text_muted}; spacing: 4px; }}
+QCheckBox#PlotFlag::indicator {{ width: 13px; height: 13px; }}
+QCheckBox#PlotFlag:hover {{ color: {text}; }}
 QSlider::groove:horizontal {{
     height: 4px;
     background: {border};
@@ -387,3 +456,14 @@ class ThemeManager:
     @staticmethod
     def names() -> list[tuple[str, str]]:
         return [(t.name, t.label) for t in THEMES.values()]
+
+
+def load_theme_setting() -> str:
+    """Theme stored at the last session end, or the default (first start)."""
+    name = settings.load_settings().get("theme")
+    return name if name in THEMES else DEFAULT_THEME
+
+
+def save_theme_setting(name: str) -> None:
+    if name in THEMES:
+        settings.save_setting("theme", name)

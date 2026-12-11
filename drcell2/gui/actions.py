@@ -10,13 +10,28 @@ new algorithm therefore means:
    filtered by the active Neuron/Cardio mode.
 
 No tab layout has to be touched.  ``run`` callbacks are placeholders in
-this skeleton (they log to the status bar); real implementations will call
-the ported analysis functions and hand results to the views.
+this skeleton (they log to the status bar and, for the Feature
+calculation tab, hand demo results to the recording view); real
+implementations will call the ported analysis functions and hand
+results to the views the same way.
+
+Round-2 additions:
+
+* the former "Postprocessing" tab is now **Feature calculation**
+  (Manuel's request — the tab computes features);
+* actions may be ``plottable``: the tab page renders a small "plot"
+  checkbox next to their button.  When ticked, the run result is sent
+  to the *currently active* recording view (see ``MainWindow.
+  add_result`` in ``gui/app.py``);
+* burst / network-burst detection variants are generated from the
+  detection-variant registry (``gui/detection.py``) — one button per
+  variant (ISI 100 ms / ISI 1000 ms defaults + custom parameters),
+  each plottable.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -29,6 +44,13 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QSpinBox,
     QVBoxLayout,
+)
+
+from .plotstyles import FeatureResult
+from .views import (
+    demo_spike_contrast,
+    demo_synchrony_matrix,
+    demo_tspe_graph,
 )
 
 
@@ -98,17 +120,21 @@ class ActionSpec:
     run: object | None = None            # callable(params, context) -> str|None
     big: bool = False                     # styled as DrCell1 "big" button
     section: str = "General"
+    #: round 2: show a "plot" checkbox next to the button; when ticked,
+    #: the run result is drawn into the currently active recording view.
+    plottable: bool = False
 
-    def dialog(self, parent=None) -> "ActionDialog":
-        return ActionDialog(self, parent)
+    def dialog(self, parent=None, context=None) -> "ActionDialog":
+        return ActionDialog(self, parent, context=context)
 
 
 class ActionDialog(QDialog):
     """The pop-up: description, parameter form, Run/Close buttons."""
 
-    def __init__(self, spec: ActionSpec, parent=None):
+    def __init__(self, spec: ActionSpec, parent=None, context=None):
         super().__init__(parent)
         self.spec = spec
+        self.context = context or {}
         self.setWindowTitle(spec.title)
         self.setMinimumWidth(380)
         lay = QVBoxLayout(self)
@@ -138,7 +164,7 @@ class ActionDialog(QDialog):
     def _run(self):
         params = self.values()
         if self.spec.run is not None:
-            message = self.spec.run(params, context=None)
+            message = self.spec.run(params, context=self.context)
             if message:
                 self.status_message = message
         self.accept()
@@ -149,13 +175,16 @@ class ActionDialog(QDialog):
 # ---------------------------------------------------------------------------
 
 TABS = ["Data", "Preprocessing", "Spike Detection", "Spike Sorting",
-        "Postprocessing", "Export", "Tools"]
+        "Feature calculation", "Export", "Tools"]
 
 _REGISTRY: dict[str, ActionSpec] = {}
 _ORDER: list[str] = []
 
 
 def register(spec: ActionSpec) -> ActionSpec:
+    if spec.id in _REGISTRY:
+        # re-registration (e.g. re-import) must not duplicate the button
+        _ORDER.remove(spec.id)
     _REGISTRY[spec.id] = spec
     _ORDER.append(spec.id)
     return spec
@@ -177,6 +206,10 @@ def all_actions() -> list[ActionSpec]:
     return [_REGISTRY[a] for a in _ORDER]
 
 
+def action_by_id(action_id: str) -> ActionSpec | None:
+    return _REGISTRY.get(action_id)
+
+
 # ---------------------------------------------------------------------------
 # Placeholder run callbacks
 # ---------------------------------------------------------------------------
@@ -186,6 +219,80 @@ def _log_run(name):
         pretty = ", ".join(f"{k}={v}" for k, v in params.items())
         return f"{name}: ran (skeleton) with {pretty or 'no parameters'}"
     return run
+
+
+# ---------------------------------------------------------------------------
+# Feature-calculation runners (synchrony, spike-contrast, TSPE)
+# ---------------------------------------------------------------------------
+# Burst / network-burst variants come from gui/detection.py.
+
+#: the measure list of mea-drug-effect-workflow
+#: (lib/features/synchrony_measures.py::MEASURES).
+SYNC_MEASURES = (
+    ("selinger_cc", "Selinger CC"),
+    ("a_isi", "ISI-distance (A-ISI)"),
+    ("a_spike", "SPIKE-distance (A-SPIKE)"),
+    ("a_spike_sync", "SPIKE-sync"),
+    ("ari_spike", "ARI-SPIKE"),
+    ("sttc", "STTC"),
+)
+
+
+def _make_sync_run(alg_id: str, label: str):
+    def run(params, context):
+        window = (context or {}).get("window")
+        recording = getattr(window, "recording", None)
+        if recording is None:
+            return f"Synchrony ({label}): no recording loaded"
+        matrix, is_real = demo_synchrony_matrix(recording, alg_id)
+        result = FeatureResult(
+            id=f"sync.{alg_id}",
+            label=f"Synchrony — {label}",
+            kind="synchrony",
+            data={"algorithm": alg_id, "matrix": matrix, "real": is_real},
+            source=f"demo run ({'binned corrcoef' if is_real else 'placeholder'})")
+        window.add_result(result, plot_into_view=bool(
+            (context or {}).get("plot_into_view")))
+        return (f"Synchrony ({label}): computed "
+                f"{'(demo corrcoef on synthetic data)' if is_real else '(demo placeholder — measure not ported yet)'}")
+    return run
+
+
+def _run_spike_contrast(params, context):
+    window = (context or {}).get("window")
+    recording = getattr(window, "recording", None)
+    if recording is None:
+        return "Spike-contrast: no recording loaded"
+    data = demo_spike_contrast(recording)
+    result = FeatureResult(
+        id="spike_contrast",
+        label="Spike-contrast",
+        kind="spike_contrast",
+        data=data,
+        source="demo run (variability placeholder — real Spike-Contrast "
+               "numerics pending port)")
+    window.add_result(result, plot_into_view=bool(
+        (context or {}).get("plot_into_view")))
+    return ("Spike-contrast: computed (demo variability placeholder — real "
+            "numerics pending port)")
+
+
+def _run_tspe(params, context):
+    window = (context or {}).get("window")
+    recording = getattr(window, "recording", None)
+    if recording is None:
+        return "TSPE: no recording loaded"
+    data = demo_tspe_graph(recording)
+    result = FeatureResult(
+        id="graph.tspe",
+        label="Connectivity — TSPE",
+        kind="graph",
+        data=data,
+        source="demo run (random graph placeholder — TSPE port pending)")
+    window.add_result(result, plot_into_view=bool(
+        (context or {}).get("plot_into_view")))
+    return ("TSPE connectivity: computed (demo random-graph placeholder — "
+            "real TSPE + network measures pending port)")
 
 
 # ---------------------------------------------------------------------------
@@ -371,74 +478,67 @@ register(ActionSpec(
     run=_log_run("Manual curation"),
 ))
 
+# --- Feature calculation: synchrony measures (one button per measure) ------
+
+for _alg_id, _label in SYNC_MEASURES:
+    register(ActionSpec(
+        id=f"sync.{_alg_id}",
+        title=f"Synchrony — {_label}…",
+        tab="Feature calculation",
+        section="Synchrony",
+        description=f"Pairwise synchrony measure '{_label}' as a 2-D "
+                    f"electrode-by-electrode matrix. Plot it into the "
+                    f"'Pairwise synchrony' recording view with the "
+                    f"checkbox next to the button. Selinger CC computes a "
+                    f"real demo corrcoef on the synthetic recording; the "
+                    f"other measures are demo placeholders until the "
+                    f"PySpike/elephant ports land.",
+        params=(),
+        run=_make_sync_run(_alg_id, _label),
+        plottable=True,
+        modes=("neuron",),
+    ))
+
 register(ActionSpec(
-    id="post.bursts",
-    title="Burst detection…",
-    tab="Postprocessing",
-    section="Spike features",
-    description="Per-electrode burst detection: literature set from DrCell1 "
-                "(Baker, Pasquale/ISI, Kapucu, Selinger, Cocatre-Zilgien, "
-                "Jungblut, Wagenaar, TAM).",
-    params=(
-        ParamSpec("method", "Method", "choice", "baker100",
-                  ("baker100", "baker200", "isi_max", "kapucu", "selinger",
-                   "cocatre", "jungblut", "wagenaar", "tam")),
-        ParamSpec("min_spikes", "Min spikes per burst", "int", 3, minimum=2),
-    ),
-    run=_log_run("Burst detection"),
+    id="sync.spike_contrast",
+    title="Spike-contrast…",
+    tab="Feature calculation",
+    section="Synchrony",
+    description="Spike-contrast of the whole recording (Manuel's measure). "
+                "The result feeds the 'Spike-contrast' recording view: "
+                "binned spike train over time at the optimal bin size and "
+                "the curve over bin size. Demo placeholder until the "
+                "Spike-Contrast numerics are ported from DrCell1.",
+    params=(),
+    run=_run_spike_contrast,
+    plottable=True,
     big=True,
     modes=("neuron",),
 ))
 
 register(ActionSpec(
-    id="post.network_bursts",
-    title="Network burst detection…",
-    tab="Postprocessing",
-    section="Network features",
-    description="Network bursts (Chiappalone, Pasquale histogram, Jimbo, "
-                "DrCell variants). Chiappalone's bin size is chosen via "
-                "Spike-Contrast in DrCell1.",
-    params=(ParamSpec("method", "Method", "choice", "chiappalone",
-                      ("chiappalone", "pasquale", "jimbo", "mc")),),
-    run=_log_run("Network burst detection"),
-    modes=("neuron",),
-))
-
-register(ActionSpec(
-    id="post.synchrony",
-    title="Synchrony measures…",
-    tab="Postprocessing",
-    section="Network features",
-    description="Spike-Contrast, STTC, ISI-/SPIKE-distance "
-                "(PySpike), event synchronisation, Selinger CC.",
-    params=(
-        ParamSpec("spike_contrast", "Spike-Contrast", "bool", True),
-        ParamSpec("sttc", "STTC", "bool", True),
-        ParamSpec("pyspike", "A-ISI / A-SPIKE (PySpike)", "bool", True),
-    ),
-    run=_log_run("Synchrony"),
-))
-
-register(ActionSpec(
-    id="post.tspe",
-    title="Connectivity (TSPE)…",
-    tab="Postprocessing",
-    section="Network features",
-    description="Total Spiking Probability Edges connectivity "
-                "(De Blasi et al. 2018; elephant implementation) plus "
-                "graph measures (bctpy).",
+    id="conn.tspe",
+    title="Connectivity — TSPE…",
+    tab="Feature calculation",
+    section="Connectivity",
+    description="Total Spiking Probability Edges connectivity (De Blasi et "
+                "al. 2018; elephant implementation) plus complex network "
+                "measures and delays (bctpy). Feeds the 'Connectivity "
+                "graph' recording view. Demo placeholder until the ports "
+                "land.",
     params=(
         ParamSpec("window", "Window size", "float", 25.0, unit="ms"),
         ParamSpec("surrogate", "Surrogate thresholding", "bool", True),
     ),
-    run=_log_run("TSPE connectivity"),
+    run=_run_tspe,
+    plottable=True,
     modes=("neuron",),
 ))
 
 register(ActionSpec(
-    id="post.features",
+    id="features.table",
     title="Feature table (all features)…",
-    tab="Postprocessing",
+    tab="Feature calculation",
     section="Spike features",
     description="Compute the full DrCell feature table per electrode "
                 "(firing rate, ISI stats, burst features, SNR, entropy, …) "
