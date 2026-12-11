@@ -1,0 +1,6 @@
+# Runtime dependencies of the DrCell2 GUI skeleton.
+# (rules.md: new Python packages go into requirements.txt in the same commit)
+PySide6-Essentials>=6.5
+numpy>=1.24
+matplotlib>=3.7
+Pillow>=10.0
