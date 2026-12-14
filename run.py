@@ -33,7 +33,10 @@ try:
     from drcell2.gui.app import cli_main
 except ImportError as exc:
     msg = str(exc)
-    if "libGL" in msg or "libEGL" in msg or "libxkbcommon" in msg:
+    # The libGL hint is a Linux thing only — on Windows/macOS Qt ships
+    # everything it needs inside the wheel.
+    if (sys.platform.startswith("linux") and
+            ("libGL" in msg or "libEGL" in msg or "libxkbcommon" in msg)):
         # Headless/stripped Linux systems: Qt needs the OpenGL client libs.
         sys.exit(
             f"DrCell2 could not load Qt: {exc}\n"
