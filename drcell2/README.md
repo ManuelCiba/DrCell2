@@ -9,6 +9,11 @@ Numerics validation plan: [`docs/numerics-validation.md`](../docs/numerics-valid
 
 ## Run
 
+Simplest: `python run.py` from the repository root (a documented alias
+that also works from any other directory and prints install hints when
+dependencies are missing). Full guide:
+[`docs/getting-started.md`](../docs/getting-started.md).
+
 ```bash
 pip install -r drcell2/requirements.txt   # PySide6-Essentials, numpy, scipy, h5py, pyspike, matplotlib
 python -m drcell2.gui                     # interactive (empty window)

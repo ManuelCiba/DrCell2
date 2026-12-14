@@ -483,5 +483,48 @@ class TestRealDataThroughGui(unittest.TestCase):
         self.assertEqual(matrix.shape, (60, 60))
 
 
+class TestLauncherShim(unittest.TestCase):
+    """The repository-root run.py launcher (docs/getting-started.md)."""
+
+    def test_run_py_help(self):
+        """``python run.py --help`` prints the CLI and exits 0."""
+        import subprocess
+        from pathlib import Path
+
+        repo_root = Path(__file__).resolve().parents[2]
+        proc = subprocess.run(
+            [sys.executable, str(repo_root / "run.py"), "--help"],
+            capture_output=True, text=True, timeout=120)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("--load", proc.stdout)
+        self.assertIn("DrCell2", proc.stdout)
+
+    def test_run_py_missing_deps_hint(self):
+        """A failing Qt import triggers run.py's libGL install hint."""
+        import subprocess
+        import tempfile
+        from pathlib import Path
+
+        repo_root = Path(__file__).resolve().parents[2]
+        with tempfile.TemporaryDirectory() as tmp:
+            # a fake PySide6 whose submodules raise the exact ImportError
+            # a stripped Linux box produces (missing libGL.so.1)
+            fake = Path(tmp, "PySide6")
+            fake.mkdir()
+            (fake / "__init__.py").write_text("")
+            for mod in ("QtCore", "QtGui", "QtWidgets"):
+                (fake / f"{mod}.py").write_text(
+                    'raise ImportError("libGL.so.1: cannot open shared '
+                    'object file: No such file or directory")\n')
+            proc = subprocess.run(
+                [sys.executable, str(repo_root / "run.py"), "--help"],
+                capture_output=True, text=True, timeout=120,
+                env={**os.environ, "PYTHONPATH": str(tmp)})
+        self.assertEqual(proc.returncode, 1)
+        combined = proc.stderr + proc.stdout
+        self.assertIn("could not load Qt", combined)
+        self.assertIn("libgl1", combined)
+
+
 if __name__ == "__main__":
     unittest.main()
