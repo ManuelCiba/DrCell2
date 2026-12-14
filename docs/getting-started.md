@@ -158,9 +158,9 @@ that is the friendier default for end users — stdout is then lost).
 run on Windows: PyInstaller does not cross-compile, it *packages the
 Python it runs in*. To ship all three platforms, run the build once per
 OS — by hand, or via the tag-triggered workflow
-[`.github/workflows/build-artifacts.yml`](../.github/workflows/build-artifacts.yml)
-(never run yet at the time of writing — treat its first run as an
-experiment).
+[`ci/build-artifacts.yml`](../ci/build-artifacts.yml) (never run yet at
+the time of writing — treat its first run as an experiment; to activate
+it, move the file to `.github/workflows/`, one `git mv`).
 
 **What was verified (Linux, PyInstaller 6.22.3, Python 3.10, PySide6
 6.12.1, 1-CPU sandbox, 2026-12-14):** both variants build (one-folder
