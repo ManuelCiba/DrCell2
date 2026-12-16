@@ -1,0 +1,10 @@
+# build artifacts from the throwaway prototype
+build/
+dist/
+dist-onefile/
+*.log
+__pycache__/
+*.pyc
+server_pid.txt
+frozen_pid.txt
+onefile-tmp/

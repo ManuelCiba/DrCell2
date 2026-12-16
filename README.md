@@ -37,7 +37,9 @@ DrCell2 currently reads DrCell-native **`_RAW.mat` / `_TS.mat`** files (MATLAB
 v7 and v7.3/HDF5). All options (`--theme`, `--screenshot`, headless use, the
 equivalent `python -m drcell2.gui`, and what to do when Qt fails to load):
 **[docs/getting-started.md](docs/getting-started.md)** · architecture and
-design: [drcell2/README.md](drcell2/README.md)
+design: [drcell2/README.md](drcell2/README.md) · NiceGUI/browser-UI
+feasibility evaluation with a throwaway prototype:
+**[docs/nicegui-evaluation.md](docs/nicegui-evaluation.md)**
 
 Run the test suite: `QT_QPA_PLATFORM=offscreen python -m unittest discover -s drcell2/tests`
 
