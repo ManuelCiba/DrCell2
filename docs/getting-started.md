@@ -115,10 +115,11 @@ QT_QPA_PLATFORM=offscreen python -m drcell2.gui --demo --gallery docs/screenshot
 
 ## Tests
 
-41 headless tests, all passing (verified 2026-12-14: **77–97 s** on this
-1-CPU sandbox; the 39 core GUI/analysis tests alone run in < 30 s — the
-two launcher-shim tests spawn Python subprocesses, which is what costs
-the extra time on slow machines):
+46 headless tests, all passing (verified 2026-12-16: **~82 s** on this
+1-CPU sandbox with the real test data present; the 29 analysis tests
+alone run in ~8 s and need no GUI dependency — of the 17 GUI-level
+tests, the two launcher-shim tests spawn Python subprocesses, which is
+what costs the extra time on slow machines):
 
 ```bash
 QT_QPA_PLATFORM=offscreen python -m unittest discover -s drcell2/tests
@@ -172,6 +173,28 @@ the spec's `hiddenimports` (without them PyInstaller's analysis can miss
 the try/except backend import and pyspike silently falls back to its
 ~100× slower pure-Python path). Not verified here: Windows and macOS
 builds (no such machine in the sandbox), and `DRCELL2_CONSOLE=0`.
+
+**The pyspike backends — why the hidden imports exist.** pyspike imports
+its compiled modules (`pyspike.cython.cython_add`, `cython_distances`,
+`cython_directionality`, `cython_get_tau`, `cython_profiles`,
+`cython_simulated_annealing`) inside `try/except` blocks: if they are
+missing, it *silently* falls
+back to a pure-Python implementation that is roughly **100× slower** —
+no error, no warning, the ISI-/SPIKE-distance matrices just take ages.
+Three consequences:
+
+* **Source installs:** `pip install pyspike` compiles the backends
+  automatically — *if* a C compiler and an executable temp directory are
+  available (`/tmp` mounted `noexec` needs `TMPDIR=<writable-dir>`, see
+  the note in `drcell2/requirements.txt`).
+* **Check after installing:** `python -c "import
+  pyspike.cython.cython_profiles"` — an `ImportError` means you are on
+  the slow path (the test suite reports this as a skip, not a failure:
+  `test_pyspike_cython_backend_or_documented_fallback`).
+* **Frozen builds:** PyInstaller's static analysis cannot see the
+  `try/except` import, so `drcell2.spec` pins all six backends in
+  `hiddenimports` — verified necessary (a control build without them
+  failed with `ModuleNotFoundError: pyspike.cython.cython_get_tau`).
 
 ## Troubleshooting Qt
 

@@ -25,9 +25,12 @@ the Python port against them without needing MATLAB.
 ## 0. Round 2.1 — what is ported, and how far it is verified
 
 All ports live in `drcell2/analysis/` (GUI-independent), tested in
-`drcell2/tests/test_analysis.py` (24 tests, synthetic hand-computed
-expectations + real test recordings) and `test_smoke.py` (GUI-level
-real-data path).  Tests pass headless in < 30 s on 1 CPU.
+`drcell2/tests/test_analysis.py` (29 tests, synthetic hand-computed
+expectations + real test recordings) and `test_smoke.py` (17 GUI-level
+tests, real-data path through the GUI).  Verified 2026-12-16 on 1 CPU:
+analysis suite **29/29 in ~8 s** (no GUI dependency; also 29/29 under
+NumPy 2.2), full headless suite incl. the GUI tests **46/46 in ~82 s**
+(PySide6, `QT_QPA_PLATFORM=offscreen`).
 
 ### 0.1 I/O — `analysis/drcell1_io.py` (port of `read_mat.m`, reading side)
 
@@ -47,7 +50,12 @@ real-data path).  Tests pass headless in < 30 s on 1 CPU.
   materialises the amplitude-stem matrix eagerly; DrCell2 rebuilds it
   on first access (a 60-electrode × 180 s TS file would otherwise cost
   >400 MB on load).  Indexing verified: `ceil(TS*SaRa)+1` (1-based) ⇔
-  `ceil(t*fs)` (0-based) — asserted by test.
+  `ceil(t*fs)` (0-based) — asserted by test.  v7.3 TS files decode
+  `PREF/EL_NAMES` (references into `#refs#`) like the RAW path — this
+  was silently missing (the GUI fell back to `EL <num>` labels, and
+  with MATLAB-double `EL_NUMS` rendered them as "EL 57.0"); found and
+  fixed on the real Lille file, pinned by
+  `test_v73_ts_reads_pref_el_names`.
 * Electrode layouts: MCS 60-grid numbering (`EL 12…87` → 8×8 minus
   corners) vs sequential (Japan 1…64) vs near-square (16ch wells).
 * Verified: v7 round-trip on a synthetic TS written with scipy (spikes,
@@ -102,6 +110,23 @@ real-data path).  Tests pass headless in < 30 s on 1 CPU.
   `IBI_min` idle skip.  0-padded trains drop `t <= 0` entries like
   MATLAB's `nonzeros()`.  Scalar or per-channel `ISI_max` (as produced
   by Selinger/Kapucu) is supported like `burstdetection.m:834-839`.
+* `bursts_chiappalone` — the **documented intent** of DrCell1's
+  `'chiappalone'` case, NOT a replication of its parameter defect:
+  `burstdetection.m:92-93` calls
+  `Burstdetection_ISImax(SPIKES,100,10,0)`, but the function contract
+  is `ISI_max /s` (`burstdetection.m:828`) and every other call site
+  passes seconds (the `'baker'` case uses the `pref.ISI_max` GUI
+  default `0.1`).  The literal `100` is a **unit slip** — 100 s where
+  100 ms was intended — and with `ISI_max = 100` s every ISI of a
+  minutes-long recording satisfies `ISI <= ISI_max`, merging all
+  spikes into a single meaningless burst per electrode.  The port
+  applies the intent (`isi_max_s = 0.1`, `SIB_min = 10`,
+  `IBI_min = 0`, pinned by `test_chiappalone_port_uses_documented_intent`).
+  Reproducing the *defect* for bit-fidelity is still possible
+  explicitly (`bursts_isi_max(spikes, 100.0, 10, 0.0)`) but is not
+  planned: stage B1 below lists isi_max/kapucu/selinger/…, not the
+  `'chiappalone'` literal (open question for Manuel, see the
+  portation-review follow-up report).
 * `bursts_selinger` — port of `Burstdetection_SELINGER`
   (`burstdetection.m:220-377`): log10-ISI histogram (pooled over all
   electrodes for the `'selinger'` case, per-electrode for
@@ -129,10 +154,12 @@ real-data path).  Tests pass headless in < 30 s on 1 CPU.
   trains and on the real Labview recording (853 = 853 bursts).
 * **Documented deviations:**
   - Kapucu: when the CMA maximum falls into the **last** histogram bin
-    (near-uniform ISI trains), DrCell1 raises a MATLAB index error
-    (`CMA_cut` empty → `threshold_alpha1_array(1,1)` out of bounds);
-    the port treats it as "no threshold" (no bursts on that electrode)
-    instead of crashing;
+    (near-uniform ISI trains, all ISIs in one bin), DrCell1 raises a
+    MATLAB index error (`CMA_cut` emptied by `burstdetection.m:207` →
+    `threshold_alpha1_array(1,1)` out of bounds at `:211`) — it
+    *crashes*; the port treats it as "no threshold" (no bursts on that
+    electrode) instead, pinned by
+    `test_kapucu_last_bin_near_uniform_isis`;
   - the workflow variant does not drop `t = 0` spikes (mea-wf passes
     real spike trains); the DrCell1 ports do (0 = padding in TS
     matrices);
@@ -152,6 +179,11 @@ real-data path).  Tests pass headless in < 30 s on 1 CPU.
 * `pyspike_matrix` — thin wrapper over PySpike 0.9 (the library the
   production pipeline uses through elephant): ISI-distance,
   SPIKE-distance, rate-independent SPIKE-distance, SPIKE-sync.
+  Note: PySpike imports its compiled `pyspike.cython.*` backends via
+  `try/except` and **silently** degrades to a ~100× slower pure-Python
+  path when they are missing — see `drcell2/requirements.txt` and
+  `docs/getting-started.md` > "Building a standalone app" for why
+  `drcell2.spec` pins them as hiddenimports and how to check.
 * Verified on synthetic trains (complementary bins → r = −1,
   identical trains → 1, shifted trains → STTC ≈ 1, dense trains → NaN)
   and on the real Labview recording.  **Unverified:** elephant
@@ -176,6 +208,31 @@ real-data path).  Tests pass headless in < 30 s on 1 CPU.
   binning edge convention of elephant (closed/open intervals at bin
   borders) may differ by one spike per border.  Do not use for
   science before this check passes.
+
+### 0.7 Which parameter produced a quoted burst count
+
+Burst counts depend on the *post-filters*, not only on the detector —
+every quoted count must name them.  Worked example on the Japan RAW
+test slice (60–90 s window, 64 electrodes, **2983 spikes on 61/64**,
+review-verified), ISI threshold 100 ms:
+
+| Parameterisation | Bursts |
+|---|---|
+| `bursts_isi_max(spikes, 0.1, 3, IBI_min=0)` — no post-filter | **249** |
+| `bursts_isi_max(spikes, 0.1, 3, IBI_min=0.05)` — DrCell1 idle skip | **249** (no change here) |
+| `detect_bursts_workflow(spikes, 0.1, 3, min_burst_rate=0.0)` — no post-filter | **249** |
+| **`detect_bursts_workflow(spikes, 0.1, 3, min_burst_rate=0.05)` — the registered `bursts_100ms` GUI preset** | **236** |
+| ISI 1000 ms, no filter / `bursts_1000ms` preset (`min_burst_rate=0.005`) | **143** / **143** |
+
+So: **236 is the workflow-preset count** — `min_burst_rate_hz = 0.05`
+drops the 13 electrodes that burst exactly once in 30 s (1/30 Hz <
+0.05 Hz).  The 1000 ms count is unaffected because 0.005 Hz × 30 s =
+0.15 is below every electrode's rate.  The post-merge review guessed
+the 236 came from `IBI_min = 0.05` — **refuted**: `IBI_min` is not a
+parameter of the workflow path at all (only of the DrCell1
+`bursts_isi_max` port), and even there it loses zero bursts on this
+recording (second row).  Pinned by
+`test_japan_burst_counts_parameter_attribution`.
 
 
 

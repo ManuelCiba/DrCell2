@@ -9,6 +9,11 @@ Ports (with the MATLAB source in brackets; fidelity notes in
   greedy segmentation — extend from spike *m* while
   ``ISI <= ISI_max``, keep the segment when it has at least
   ``SIB_min`` spikes, then skip ``IBI_min`` seconds.
+* :func:`bursts_chiappalone` — the *documented intent* of DrCell1's
+  ``'chiappalone'`` case (``burstdetection.m:92-93``): the MATLAB call
+  passes the literal ``ISI_max = 100`` into a seconds unit slot — a
+  unit slip for 100 ms.  The port applies the documented intent and
+  does not replicate the defect.
 * :func:`bursts_selinger` — ``Burstdetection_SELINGER`` (the
   ``'selinger'`` case: ISIs of *all* electrodes pooled): Otsu
   threshold on the log10-ISI histogram, floored at ``TH_min``
@@ -42,8 +47,9 @@ from __future__ import annotations
 import numpy as np
 from scipy.stats import skew as _scipy_skew
 
-__all__ = ["bursts_isi_max", "bursts_selinger", "bursts_kapucu",
-           "burst_parameter_calculation", "detect_bursts_workflow",
+__all__ = ["bursts_isi_max", "bursts_chiappalone", "bursts_selinger",
+           "bursts_kapucu", "burst_parameter_calculation",
+           "detect_bursts_workflow",
            "detect_network_bursts_event_overlap"]
 
 
@@ -66,6 +72,14 @@ def bursts_isi_max(spikes_per_channel, isi_max_s, sib_min=3,
 
     ``isi_max_s`` may be a scalar or a per-channel sequence (Selinger
     and Kapucu pass per-electrode thresholds — burstdetection.m:834).
+
+    Note on DrCell1's ``'chiappalone'`` case (burstdetection.m:92-93):
+    it calls this algorithm with the literal ``ISI_max = 100`` in a
+    seconds unit slot (the function contract is ``ISI_max /s``,
+    burstdetection.m:828, and every other call site passes seconds) —
+    a unit slip for 100 ms.  :func:`bursts_chiappalone` applies the
+    documented intent; passing the literal ``100.0`` here reproduces
+    the (degenerate) MATLAB behaviour if ever needed explicitly.
 
     Returns ``[(channel, start_s, end_s, n_spikes), ...]``.
     """
@@ -113,6 +127,33 @@ def bursts_isi_max(spikes_per_channel, isi_max_s, sib_min=3,
             else:
                 m += o
     return out
+
+
+def bursts_chiappalone(spikes_per_channel):
+    """Chiappalone-style bursts — the *documented intent* of DrCell1's
+    ``'chiappalone'`` case (``burstdetection.m:92-93``).
+
+    DrCell1 calls ``Burstdetection_ISImax(SPIKES, 100, 10, 0)`` there.
+    The function's own contract is ``ISI_max /s`` (burstdetection.m:828)
+    and every other call site passes seconds (the ``'baker'`` case uses
+    the ``pref.ISI_max`` GUI default ``0.1``), so the literal ``100``
+    is a **unit slip**: 100 s where 100 ms (``0.1``) was intended.  With
+    ``ISI_max = 100`` seconds, every ISI of a minutes-long recording
+    satisfies ``ISI <= ISI_max`` and all spikes merge into a single
+    meaningless burst per electrode.
+
+    This port does **not** replicate the defect: it applies the
+    documented intent, ``isi_max_s = 0.1`` (100 ms), with the same
+    ``SIB_min = 10`` and ``IBI_min = 0`` as the MATLAB call.  Golden
+    files for the *defective* MATLAB output are not planned (stage B1
+    of ``docs/numerics-validation.md`` lists isi_max/kapucu/selinger/
+    …, not the ``'chiappalone'`` literal); should bit-fidelity to the
+    defect ever be needed, call :func:`bursts_isi_max` with the literal
+    ``100.0`` explicitly.
+
+    Returns ``[(channel, start_s, end_s, n_spikes), ...]``.
+    """
+    return bursts_isi_max(spikes_per_channel, 0.1, 10, 0.0)
 
 
 # ---------------------------------------------------------------------------
@@ -225,6 +266,14 @@ def bursts_kapucu(spikes_per_channel):
     to seconds.  Electrodes without enough spikes get threshold 0 (no
     bursts), like MATLAB's implicit zero-extension.
 
+    Edge case (documented deviation): when the CMA maximum falls into
+    the **last** histogram bin — near-uniform ISI trains, all ISIs in
+    one bin — MATLAB's ``CMA_cut(1:Maximum_Bin) = []`` empties the
+    search array and ``threshold_alpha1_array(1,1)`` raises an
+    index-out-of-bounds error (``burstdetection.m:207, 211``): DrCell1
+    *crashes* on such an electrode.  The port returns no threshold for
+    that electrode (threshold stays 0, no bursts) instead of crashing.
+
     Returns ``(bursts, thresholds)``.
     """
     spikes_per_channel = list(spikes_per_channel)
@@ -336,6 +385,19 @@ def detect_bursts_workflow(spikes_per_channel, isi_threshold,
     Returns ``[(channel, start_s, end_s, n_spikes), ...]`` — the same
     tuple shape as :func:`bursts_isi_max` (with ``IBI_min = 0`` the
     two segmentations are identical; enforced by tests).
+
+    Quoted burst counts must name the parameter that produced them.
+    Worked example (Japan RAW test slice, 60–90 s window, 64
+    electrodes, 2983 detected spikes): ``isi_threshold = 0.1`` with no
+    rate filter gives **249** bursts; the registered ``bursts_100ms``
+    GUI preset (``min_burst_rate = 0.05`` Hz) drops the 13 electrodes
+    that burst exactly once in 30 s (1/30 Hz < 0.05 Hz) → **236**.
+    ``isi_threshold = 1.0`` gives **143** with and without the preset
+    filter (0.005 Hz × 30 s = 0.15 — not binding for any electrode).
+    ``IBI_min`` is *not* a parameter of this function at all; in the
+    DrCell1 port :func:`bursts_isi_max` it changes nothing on this
+    recording (249 with IBI_min = 0.05 as without).  See
+    ``docs/numerics-validation.md`` §0.7.
     """
     out = []
     for ch, times in enumerate(spikes_per_channel):

@@ -229,7 +229,17 @@ def _h5_decode(ref, h5file):
         return ""
     arr = np.asarray(raw).ravel()
     if arr.dtype.kind in "US":
-        return str(arr[()]) if arr.size == 1 else "".join(map(str, arr))
+        # h5py hands variable-length strings over as (arrays of) numpy
+        # str/bytes scalars — extract the elements explicitly.  str() on
+        # the array itself would give its *repr* ("[b'EL 1']"), and
+        # bytes need decoding.
+        if arr.size == 1:
+            first = arr[0]
+            return (first.decode("utf-8", "replace")
+                    if isinstance(first, bytes) else str(first))
+        parts = [x.decode("utf-8", "replace") if isinstance(x, bytes)
+                 else str(x) for x in arr]
+        return "".join(parts)
     return "".join(chr(int(c)) for c in arr if int(c))
 
 
@@ -473,6 +483,18 @@ def _recording_from_spikes_struct(spikez, path, kind, h5=None):
                 rec_dur = _scalar(pref["rec_dur"][()])
             if "EL_NUMS" in pref:
                 el_nums = np.asarray(pref["EL_NUMS"][()]).ravel()
+            if "EL_NAMES" in pref:
+                # stored like the RAW path's EL_NAMES (references into
+                # #refs#, decoded by _h5_decode) — read_mat.m uses them
+                # for the electrode labels of TS files as well.  (This
+                # was missing: every v7.3 TS file silently showed the
+                # EL_NUMS fallback, e.g. 'EL 57.0' on the real Lille
+                # recording.)
+                el_names = [_h5_decode(r, h5)
+                            for r in np.asarray(
+                                pref["EL_NAMES"][()]).ravel()]
+                if not any(el_names):
+                    el_names = None
     elif pref is not None:
         fs = _get(pref, "SaRa", 0.0)
         rec_dur = _get(pref, "rec_dur", 0.0)
@@ -499,7 +521,9 @@ def _recording_from_spikes_struct(spikez, path, kind, h5=None):
         else:
             amplitudes.append(np.ones(len(valid)))
     if el_names is None and el_nums is not None:
-        el_names = [f"EL {n}" for n in np.asarray(el_nums).ravel()]
+        # EL_NUMS arrives as float (MATLAB doubles) — format integral
+        # values without the decimal point ("EL 12", not "EL 12.0")
+        el_names = [f"EL {int(n)}" for n in np.asarray(el_nums).ravel()]
 
     return Recording(
         fs=fs, n_channels=n_ch, duration=rec_dur, spikes=spikes,

@@ -10,4 +10,12 @@ h5py>=3.8          # MATLAB v7.3 (HDF5) RAW/TS files, partial reads
 pyspike>=0.9       # ISI-/SPIKE-distance, SPIKE-sync matrices
                    # NOTE: pyspike builds a C extension — on systems with
                    # a noexec /tmp, install with: TMPDIR=<writable-dir> pip install pyspike
+                   # The compiled backends (pyspike.cython.*) are imported
+                   # via try/except INSIDE pyspike: if they are missing,
+                   # the library silently falls back to its ~100x slower
+                   # pure-Python path — no error anywhere, the synchrony
+                   # matrices just get slow.  drcell2.spec therefore pins
+                   # all six backends as PyInstaller hiddenimports so
+                   # frozen builds keep the fast path.  See
+                   # docs/getting-started.md > "Building a standalone app".
 

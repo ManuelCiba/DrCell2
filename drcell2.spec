@@ -47,7 +47,10 @@ NAME = "DrCell2"
 #   (modulegraph does find function-level imports, but make it explicit).
 # * pyspike loads its compiled backend via try/except with a silent
 #   pure-Python fallback — without the .so files the app still runs but
-#   the ISI/SPIKE-distance matrices get ~100x slower. Keep them in.
+#   the ISI/SPIKE-distance matrices get ~100x slower. Keep them in
+#   (why, and how to check for the fallback:
+#   docs/getting-started.md > "Building a standalone app", and the
+#   comment block in drcell2/requirements.txt).
 # * scipy/h5py/PySide6/matplotlib data files are handled by the hook
 #   collection that ships with PyInstaller (pyinstaller-hooks-contrib).
 hiddenimports = [

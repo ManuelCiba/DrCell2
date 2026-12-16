@@ -118,6 +118,27 @@ class TestBurstsIsiMax(unittest.TestCase):
             self.assertEqual(a, b,
                              f"ISI={isi}: {len(a)} vs {len(b)} bursts")
 
+    def test_chiappalone_port_uses_documented_intent(self):
+        """DrCell1's 'chiappalone' case passes ISI_max=100 into a
+        *seconds* unit slot (burstdetection.m:92-93; the contract is
+        'ISI_max /s' at burstdetection.m:828 and every other call site
+        passes seconds) — a unit slip for 100 ms.  The named port
+        applies the documented intent, never the 100 s literal; the
+        literal is still available explicitly (bit-fidelity escape)."""
+        train = np.concatenate([np.arange(0.001, 0.1, 0.01),     # 10 spikes
+                                np.arange(1.001, 1.2, 0.01)])    # 20 spikes
+        # the MATLAB literal (100 s) degenerates: everything is one burst
+        degenerate = bursts.bursts_isi_max([train], 100.0, 10, 0.0)
+        self.assertEqual(len(degenerate), 1)
+        self.assertEqual(degenerate[0][3], len(train))
+        # the port returns the intended 100 ms segmentation instead
+        ported = bursts.bursts_chiappalone([train])
+        self.assertEqual(ported,
+                         bursts.bursts_isi_max([train], 0.1, 10, 0.0))
+        self.assertEqual([(c, round(s, 9), round(e, 9), n)
+                          for c, s, e, n in ported],
+                         [(0, 0.001, 0.091, 10), (0, 1.001, 1.191, 20)])
+
 
 # ---------------------------------------------------------------------------
 # Selinger + Kapucu (DrCell1 ports)
@@ -170,6 +191,26 @@ class TestSelingerKapucu(unittest.TestCase):
         # docs/numerics-validation.md)
         silent = bursts.bursts_kapucu([np.array([1.0, 2.0])])
         self.assertEqual(silent[0], [])
+
+    def test_kapucu_last_bin_near_uniform_isis(self):
+        """Near-uniform ISI trains: the CMA maximum falls into the LAST
+        histogram bin, MATLAB's ``CMA_cut(1:Maximum_Bin) = []`` empties
+        the search array and ``threshold_alpha1_array(1,1)`` raises an
+        index error (burstdetection.m:207, 211) — DrCell1 *crashes*.
+        The port pins the graceful behaviour: no threshold (0), no
+        bursts, no exception.
+
+        The ISIs below all fall into the last of the 100 bins over
+        [0, max ISI] (bin width = 0.1 s / 100 = 1 ms; jitter keeps them
+        off the exact-constant case, whose skewness is 0/0 in both
+        languages)."""
+        rng = np.random.default_rng(21)
+        isis = 0.1 - np.abs(rng.normal(0.0, 0.0003, 40))
+        self.assertTrue(np.all(isis >= 0.099))     # inside the last bin
+        train = 1.0 + np.concatenate([[0.0], np.cumsum(isis)])
+        found, th = bursts.bursts_kapucu([train])
+        self.assertEqual(found, [])
+        self.assertEqual(th[0], 0.0)
 
     def test_network_bursts_sweep_line(self):
         per_channel = [
@@ -340,6 +381,28 @@ class TestSynchronyMeasures(unittest.TestCase):
         self.assertTrue(np.all(sync >= 0.0))
         self.assertTrue(np.all(sync <= 1.0))
 
+    def test_pyspike_cython_backend_or_documented_fallback(self):
+        """pyspike imports its compiled backends via try/except and
+        silently degrades to a ~100x slower pure-Python path when they
+        are missing — no error anywhere.  requirements.txt documents
+        the backend requirement and drcell2.spec pins the six
+        ``pyspike.cython.*`` modules as PyInstaller hiddenimports for
+        this reason.  Skip (don't fail) when the backends are absent —
+        that is legitimate on systems where the C extension could not
+        build — but say what is lost."""
+        try:
+            import pyspike  # noqa: F401
+        except ImportError:
+            self.skipTest("PySpike not installed")
+        try:
+            import pyspike.cython.cython_profiles  # noqa: F401
+            import pyspike.cython.cython_distances  # noqa: F401
+        except ImportError:
+            self.skipTest(
+                "pyspike cython backends missing — synchrony matrices "
+                "run on the ~100x slower pure-Python fallback "
+                "(documented in requirements.txt / docs/getting-started.md)")
+
 
 # ---------------------------------------------------------------------------
 # DrCell .mat I/O
@@ -415,6 +478,58 @@ class TestDrcellIo(unittest.TestCase):
         self.assertEqual(raw[0, 25], -7.0)
         self.assertEqual(int((raw != 0).sum()), 2)
 
+    @staticmethod
+    def _write_v73_ts(path, el_names=None):
+        """Minimal v7.3-style TS file (HDF5 + MATLAB userblock), the
+        layout the Lille recording uses: PREF values as 1x1 datasets,
+        EL_NAMES as references into #refs#."""
+        import h5py
+
+        with h5py.File(path, "w", userblock_size=512) as f:
+            refs = []
+            refs_grp = f.create_group("#refs#")
+            for i, name in enumerate(el_names or []):
+                ds = refs_grp.create_dataset(f"str{i}", data=name)
+                refs.append(ds.ref)
+            grp = f.create_group("temp")
+            grp.create_dataset("SPIKEZ/TS",
+                               data=np.array([[0.5, 1.0], [0.6, 0.0]]))
+            pref = grp.create_group("SPIKEZ/PREF")
+            pref.create_dataset("nr_channel", data=np.array([[2.0]]))
+            pref.create_dataset("SaRa", data=np.array([[10_000.0]]))
+            pref.create_dataset("rec_dur", data=np.array([[2.0]]))
+            pref.create_dataset("EL_NUMS",
+                                data=np.array([[12.0], [13.0]]))
+            if el_names is not None:
+                dt = h5py.special_dtype(ref=h5py.Reference)
+                d = pref.create_dataset("EL_NAMES", shape=(2, 1), dtype=dt)
+                for i, ref in enumerate(refs):
+                    d[i, 0] = ref
+        with open(path, "r+b") as fh:   # MATLAB 7.3 userblock header
+            fh.write(b"MATLAB 7.3 MAT-file, Platform: GLNXA64, "
+                     b"Created on: test")
+
+    def test_v73_ts_reads_pref_el_names(self):
+        """v7.3 TS files carry EL_NAMES as references into #refs# — the
+        reader must decode them like the RAW path does.  (Found missing
+        on the real Lille file: the GUI showed the EL_NUMS fallback
+        'EL 57.0' instead of the stored names.)"""
+        import h5py  # noqa: F401
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "names_TS.mat")
+            self._write_v73_ts(path, el_names=["EL 12", "EL 13"])
+            rec = drcell1_io.read_drcell_mat(path)
+            self.assertEqual(rec.el_names, ["EL 12", "EL 13"])
+            self.assertEqual(list(rec.el_nums), [12, 13])
+
+            # without EL_NAMES the fallback names the electrode numbers
+            # cleanly (integers, not MATLAB-double floats "EL 12.0")
+            path2 = os.path.join(tmp, "nonames_TS.mat")
+            self._write_v73_ts(path2, el_names=None)
+            rec2 = drcell1_io.read_drcell_mat(path2)
+            self.assertEqual(rec2.el_names, ["EL 12", "EL 13"])
+
 
 # ---------------------------------------------------------------------------
 # Real test data (skipped when the vault recordings are absent)
@@ -488,6 +603,45 @@ class TestRealData(unittest.TestCase):
             b100, rec.n_channels, rec.duration)
         self.assertEqual(chip["aeN"], len(b100))
         self.assertGreater(chip["aeBR"], 0.0)
+
+    def test_japan_burst_counts_parameter_attribution(self):
+        """Pins the numbers behind the '236 vs 249' note
+        (docs/numerics-validation.md §0.7) — quoted burst counts must
+        name the parameter that produced them.
+
+        On the 60-90 s slice of the Japan RAW file (2983 spikes on
+        61/64 electrodes, review-verified): ISI 100 ms without a rate
+        filter = 249 bursts; the registered ``bursts_100ms`` GUI preset
+        (``min_burst_rate_hz = 0.05``) drops the 13 electrodes that
+        burst exactly once in 30 s (1/30 Hz < 0.05 Hz) -> 236.
+        ISI 1000 ms = 143 with and without the preset filter (0.005 Hz
+        x 30 s = 0.15 — not binding).  DrCell1's IBI_min is NOT part of
+        the workflow path and changes nothing here either (249 with
+        IBI_min = 0.05 s as without) — the reviewer's IBI_min guess for
+        the 236 is refuted by this test."""
+        rec = drcell1_io.read_drcell_mat(JAPAN_RAW, time_range=(60.0, 90.0))
+        filt = filtering.cheby2_highpass(rec.raw, rec.fs, 50.0)
+        th, _, _ = spikedetection.calculate_threshold(filt, rec.fs)
+        spikes, _ = spikedetection.detect_spikes_threshold(
+            filt, rec.fs, th, "negative")
+        n_spikes = sum(len(s) for s in spikes)
+        self.assertEqual(n_spikes, 2983)
+        n_active = sum(len(s) > 0 for s in spikes)
+        self.assertEqual(n_active, 61)
+        dur = rec.duration
+        # 100 ms family: 249 unfiltered, 236 with the preset rate filter
+        self.assertEqual(len(bursts.detect_bursts_workflow(
+            spikes, 0.1, 3, 0.0, dur)), 249)
+        self.assertEqual(len(bursts.detect_bursts_workflow(
+            spikes, 0.1, 3, 0.05, dur)), 236)
+        # the DrCell1 IBI_min idle skip loses nothing on this recording
+        self.assertEqual(len(bursts.bursts_isi_max(spikes, 0.1, 3, 0.05)),
+                         249)
+        # 1000 ms family: preset filter is not binding (143 either way)
+        self.assertEqual(len(bursts.detect_bursts_workflow(
+            spikes, 1.0, 3, 0.0, dur)), 143)
+        self.assertEqual(len(bursts.detect_bursts_workflow(
+            spikes, 1.0, 3, 0.005, dur)), 143)
 
 
 if __name__ == "__main__":
