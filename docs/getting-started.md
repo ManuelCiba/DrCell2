@@ -127,6 +127,52 @@ QT_QPA_PLATFORM=offscreen python -m unittest discover -s drcell2/tests
 (The real-data tests skip cleanly when
 `ObsidianVault/Projects/DrCell2/Testdata` is absent.)
 
+## Building a standalone app
+
+You can hand people a DrCell2 that runs **without installing Python**:
+[`drcell2.spec`](../drcell2.spec) is a tested [PyInstaller](https://pyinstaller.org)
+recipe. Build it *inside your normal DrCell2 venv* after adding the tool:
+
+```bash
+python -m pip install pyinstaller          # build-time only, not a runtime dep
+
+pyinstaller --clean --noconfirm drcell2.spec               # one-folder app
+DRCELL2_ONEFILE=1 pyinstaller --clean --noconfirm drcell2.spec  # single file
+```
+
+* **One-folder** → `dist/DrCell2/` (Linux/macOS) or `dist\DrCell2\` (Windows),
+  a directory you ship zipped. Double-click `DrCell2(.exe)`. Starts faster
+  and is the more robust variant (no self-extraction, friendlier to
+  antivirus).
+* **One-file** → `dist/DrCell2` (Linux/macOS) or `dist\DrCell2.exe`
+  (Windows), a single ~120–150 MB file that unpacks itself to a temp
+  directory on every start — the "double-clickable single file" feel,
+  at the cost of slower startup and occasional antivirus false positives
+  (unsigned packed executables are a classic heuristic trigger; code
+  signing is the real fix if that becomes a problem).
+
+Set `DRCELL2_CONSOLE=0` to build without the console window (on Windows
+that is the friendier default for end users — stdout is then lost).
+
+**Cross-platform = one build per operating system.** A Linux build does not
+run on Windows: PyInstaller does not cross-compile, it *packages the
+Python it runs in*. To ship all three platforms, run the build once per
+OS — by hand, or via the tag-triggered workflow
+[`ci/build-artifacts.yml`](../ci/build-artifacts.yml) (never run yet at
+the time of writing — treat its first run as an experiment; to activate
+it, move the file to `.github/workflows/`, one `git mv`).
+
+**What was verified (Linux, PyInstaller 6.22.3, Python 3.10, PySide6
+6.12.1, 1-CPU sandbox, 2026-12-14):** both variants build (one-folder
+39 s → 328 MB, starts in ~4.6 s; one-file 100 s → 126 MB, starts in
+~10.7 s including self-extraction) and the frozen app renders the
+`--demo` window and loads a real `--load` file pixel-identically to the
+unfrozen `python run.py`. The pyspike compiled backends are bundled via
+the spec's `hiddenimports` (without them PyInstaller's analysis can miss
+the try/except backend import and pyspike silently falls back to its
+~100× slower pure-Python path). Not verified here: Windows and macOS
+builds (no such machine in the sandbox), and `DRCELL2_CONSOLE=0`.
+
 ## Troubleshooting Qt
 
 **`ImportError: libGL.so.1: cannot open shared object file`** (headless or
